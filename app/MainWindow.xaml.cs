@@ -119,6 +119,17 @@ public partial class MainWindow : Window
         _soundEnabled = LoadSound();
         RestorePosition();
         ContextMenu = BuildMenu();
+
+        // Open the menu explicitly: on an activatable topmost window the first
+        // right-click is spent activating the window, so the implicit
+        // ContextMenuOpening path swallows it.
+        MouseRightButtonUp += (_, args) =>
+        {
+            args.Handled = true;
+            if (ContextMenu is null) return;
+            ContextMenu.PlacementTarget = this;
+            ContextMenu.IsOpen = true;
+        };
         MouseEnter += (_, _) => { _hovered = true; ApplyOpacity(); };
         MouseLeave += (_, _) => { _hovered = false; ApplyOpacity(); };
         SourceInitialized += (_, _) => HardenChrome();
@@ -182,9 +193,14 @@ public partial class MainWindow : Window
         if (!System.IO.File.Exists(file)) file = null;
 
         // Several lanes finishing together must not become a machine gun.
-        if ((DateTime.UtcNow - _lastSoundAt).TotalSeconds < 2) return;
+        if ((DateTime.UtcNow - _lastSoundAt).TotalSeconds < 2)
+        {
+            LogFocus($"sound {previous}->{current} suppressed (debounce)");
+            return;
+        }
         _lastSoundAt = DateTime.UtcNow;
 
+        LogFocus($"sound {previous}->{current} play={(file is null ? "tone" : System.IO.Path.GetFileName(file))}");
         if (file is not null) PlayWaveFile(file);
         else PlayTones(fallback, gain);
     }
@@ -275,12 +291,13 @@ public partial class MainWindow : Window
     {
         try
         {
-            return !System.IO.File.Exists(SoundFile)
-                || System.IO.File.ReadAllText(SoundFile).Trim() != "off";
+            // Opt-in: a fresh install is silent until the menu turns cues on.
+            return System.IO.File.Exists(SoundFile)
+                && System.IO.File.ReadAllText(SoundFile).Trim() == "on";
         }
         catch
         {
-            return true;
+            return false;
         }
     }
 
@@ -347,10 +364,14 @@ public partial class MainWindow : Window
         autostart.Click += (_, _) => SetAutostart(autostart.IsChecked);
         menu.Items.Add(autostart);
 
-        var sound = new MenuItem { Header = "提示音", IsCheckable = true, IsChecked = _soundEnabled };
+        // Naming the state in the header matters: a bare checkbox on a menu item
+        // is easy to miss, and "no sound" has to be discoverable for people who
+        // find the cues intrusive.
+        var sound = new MenuItem { Header = SoundHeader() };
         sound.Click += (_, _) =>
         {
-            _soundEnabled = sound.IsChecked;
+            _soundEnabled = !_soundEnabled;
+            sound.Header = SoundHeader();
             SaveSound();
         };
         menu.Items.Add(sound);
@@ -363,6 +384,8 @@ public partial class MainWindow : Window
         }));
         return menu;
     }
+
+    private string SoundHeader() => _soundEnabled ? "提示音：开" : "提示音：关";
 
     private static MenuItem Item(string header, Action action)
     {

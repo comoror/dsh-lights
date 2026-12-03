@@ -48,9 +48,11 @@ Without that tool, open DSH → **Plugins** → **Add plugin** and point it at t
 | Click a light | raise DSH, open that Session, grey the row |
 | Drag the whale + `DSH` block | move the strip; the position is remembered |
 | Right-click anywhere | 回到顶部居中 / 开机自启 / 提示音 / 退出 |
-| Short cue on `done`, `waiting`, `error` | toggle in the same menu |
+| Cue on `done` / `waiting` / `error` | **off by default**; enable from the right-click menu |
 
 ### Sounds
+
+Silent by default: a fresh install makes no noise, and the right-click menu item (it reads `提示音：开` / `提示音：关`) opts in. The preference is stored in `%LOCALAPPDATA%\dsh-lights\sound.txt`.
 
 | Transition | Cue | Fallback if the WAV is missing |
 |---|---|---|
