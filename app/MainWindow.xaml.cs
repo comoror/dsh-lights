@@ -1,0 +1,1043 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+using Microsoft.Win32;
+
+namespace DshLights;
+
+/// <summary>
+/// One always-on-top capsule at the top of the screen: one light per DSH Session.
+/// The Host plugin pushes whole snapshots here; this window only renders them.
+/// </summary>
+public partial class MainWindow : Window
+{
+    // ---------------------------------------------------------------- tuning
+    private const int Port = 17800;
+    private const double Scale = 1.0;
+    private const int DoneGreenHold = 0;      // reserved; done stays green
+    private const int MaxLights = 8;
+
+    private static readonly double FontMain = Math.Round(13 * Scale);
+    private static readonly double FontBrand = Math.Round(11 * Scale);
+    private static readonly double DotSize = Math.Round(17 * Scale);
+    private static readonly double PadH = Math.Round(16 * Scale);
+    private static readonly double PadV = Math.Round(9 * Scale);
+    private static readonly double Radius = Math.Round(22 * Scale);
+    private static readonly double Gap = Math.Round(16 * Scale);
+    private static readonly double LabelGap = Math.Round(8 * Scale);
+    private static readonly double BrandGap = Math.Round(14 * Scale);
+    private static readonly int TitleChars = (int)Math.Round(16 / Math.Max(Scale, 0.5));
+    /// <summary>How long an already-opened row lingers grey before it leaves.</summary>
+    private static readonly long AckHideMs = 10 * 60 * 1000;
+
+    // ----------------------------------------------------------------- state
+    private sealed class SessionInfo
+    {
+        public string Id = "";
+        public string Title = "";
+        public string State = "idle";
+        public long Since;
+    }
+
+    private readonly Dictionary<string, SessionInfo> _sessions = new();
+    private readonly Dictionary<string, string> _acked = new();
+    private readonly Dictionary<string, string> _lastStates = new();
+    private readonly Dictionary<string, SolidColorBrush> _brushes = new();
+    private bool _soundEnabled;
+    private DateTime _lastSoundAt = DateTime.MinValue;
+    private string? _pending;
+    private string _lastAck = "";
+    private DateTime _lastPush = DateTime.MinValue;
+    private string _signature = "";
+    private IntPtr _dshHwnd = IntPtr.Zero;
+    private double _lastLeft = double.NaN;
+    private bool _hovered;
+    private double _opacityTarget = -1;
+    /// <summary>Set once the human drags the strip; auto-centering then stops.</summary>
+    private bool _pinned;
+    private int _clicks;
+    private string _focusTrace = "";
+    private IntPtr _selfHandle;
+
+    private readonly TcpListener? _listener;
+    private readonly DispatcherTimer _timer;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        Shell.CornerRadius = new CornerRadius(Radius);
+        Shell.Padding = new Thickness(PadH, PadV, PadH, PadV);
+        BrandBox.Margin = new Thickness(4, 0, BrandGap, 0);
+        Brand.FontSize = FontBrand;
+        Brand.Margin = new Thickness(Math.Round(7 * Scale), 0, 0, 0);
+        Hint.FontSize = FontMain;
+
+        LoadWhale();
+
+        try
+        {
+            _listener = new TcpListener(IPAddress.Loopback, Port);
+            _listener.Start();
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(
+                $"DSH Lights could not listen on 127.0.0.1:{Port}.\n\n{error.Message}",
+                "DSH Lights");
+            Application.Current.Shutdown(1);
+            _listener = null;
+        }
+
+        if (_listener is not null)
+        {
+            var server = new Thread(ServeLoop) { IsBackground = true, Name = "dsh-lights-http" };
+            server.Start();
+        }
+
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(70) };
+        _timer.Tick += (_, _) =>
+        {
+            RefreshDshHandle();
+            Tick();
+        };
+        _timer.Start();
+
+        Loaded += (_, _) => Place();
+        _soundEnabled = LoadSound();
+        RestorePosition();
+        ContextMenu = BuildMenu();
+        MouseEnter += (_, _) => { _hovered = true; ApplyOpacity(); };
+        MouseLeave += (_, _) => { _hovered = false; ApplyOpacity(); };
+        SourceInitialized += (_, _) => HardenChrome();
+
+        // The whale + DSH block is the drag handle. Lights keep their click
+        // action, so the handle has to be its own region. The cursor stays the
+        // normal arrow on purpose: a move cursor here made the strip feel like a
+        // window frame instead of a status bar.
+        BrandBox.MouseLeftButtonDown += (_, args) =>
+        {
+            args.Handled = true;
+            try { DragMove(); } catch { /* button released mid-drag */ }
+            _pinned = true;
+            SavePosition();
+        };
+        Closed += (_, _) =>
+        {
+            _timer.Stop();
+            try { _listener?.Stop(); } catch { /* shutting down */ }
+        };
+    }
+
+    /// <summary>
+    /// One short system sound per meaningful transition. Done is the quiet
+    /// "freed up" cue, waiting needs a decision, error needs attention. Repeated
+    /// lanes finishing together must not turn into a machine gun.
+    /// </summary>
+    private void ConsiderSound(string previous, string current)
+    {
+        if (!_soundEnabled) return;
+
+        uint tone;
+        switch (current)
+        {
+            case "waiting": tone = MbIconExclamation; break;
+            case "error": tone = MbIconHand; break;
+            case "done" when previous is "running" or "waiting": tone = MbIconAsterisk; break;
+            default: return;
+        }
+
+        if ((DateTime.UtcNow - _lastSoundAt).TotalSeconds < 2) return;
+        _lastSoundAt = DateTime.UtcNow;
+        MessageBeep(tone);
+    }
+
+    // ------------------------------------------------------------- lifecycle
+    private static string StateDir => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "dsh-lights");
+
+    private static string StateFile => System.IO.Path.Combine(StateDir, "window.txt");
+
+    private static string SoundFile => System.IO.Path.Combine(StateDir, "sound.txt");
+
+    private static bool LoadSound()
+    {
+        try
+        {
+            return !System.IO.File.Exists(SoundFile)
+                || System.IO.File.ReadAllText(SoundFile).Trim() != "off";
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private void SaveSound()
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(StateDir);
+            System.IO.File.WriteAllText(SoundFile, _soundEnabled ? "on" : "off");
+        }
+        catch
+        {
+            // A read-only profile just forgets the preference.
+        }
+    }
+
+    /// <summary>Restore the hand-placed position from the last run.</summary>
+    private void RestorePosition()
+    {
+        try
+        {
+            if (!System.IO.File.Exists(StateFile)) return;
+            var parts = System.IO.File.ReadAllText(StateFile).Split(';');
+            if (parts.Length != 2) return;
+            if (!double.TryParse(parts[0], out var left)) return;
+            if (!double.TryParse(parts[1], out var top)) return;
+            Left = left;
+            Top = top;
+            _pinned = true;
+            _lastLeft = left;
+        }
+        catch
+        {
+            // A corrupt position file must not stop the strip from starting.
+        }
+    }
+
+    private void SavePosition()
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(StateDir);
+            System.IO.File.WriteAllText(StateFile, $"{Left};{Top}");
+        }
+        catch
+        {
+            // Read-only profile: the strip just starts centred next time.
+        }
+    }
+
+    private ContextMenu BuildMenu()
+    {
+        var menu = new ContextMenu();
+        menu.Items.Add(Item("回到顶部居中", () =>
+        {
+            _pinned = false;
+            _lastLeft = double.NaN;
+            Place();
+            try { System.IO.File.Delete(StateFile); } catch { /* first run */ }
+        }));
+        menu.Items.Add(new Separator());
+
+        var autostart = new MenuItem { Header = "开机自启", IsCheckable = true, IsChecked = AutostartEnabled() };
+        autostart.Click += (_, _) => SetAutostart(autostart.IsChecked);
+        menu.Items.Add(autostart);
+
+        var sound = new MenuItem { Header = "提示音", IsCheckable = true, IsChecked = _soundEnabled };
+        sound.Click += (_, _) =>
+        {
+            _soundEnabled = sound.IsChecked;
+            SaveSound();
+        };
+        menu.Items.Add(sound);
+
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("退出 DSH Lights", () =>
+        {
+            SavePosition();
+            Application.Current.Shutdown();
+        }));
+        return menu;
+    }
+
+    private static MenuItem Item(string header, Action action)
+    {
+        var item = new MenuItem { Header = header };
+        item.Click += (_, _) => action();
+        return item;
+    }
+
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunName = "DshLights";
+
+    private static bool AutostartEnabled()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            return key?.GetValue(RunName) is string;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void SetAutostart(bool enabled)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+            if (enabled)
+            {
+                var exe = Environment.ProcessPath;
+                if (!string.IsNullOrEmpty(exe)) key.SetValue(RunName, $"\"{exe}\"");
+            }
+            else
+            {
+                key.DeleteValue(RunName, false);
+            }
+        }
+        catch
+        {
+            // HKCU is writable in practice; a locked-down profile simply skips it.
+        }
+    }
+
+    // ------------------------------------------------------------- appearance
+    private SolidColorBrush Solid(string hex)
+    {
+        if (_brushes.TryGetValue(hex, out var cached)) return cached;
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        brush.Freeze();
+        _brushes[hex] = brush;
+        return brush;
+    }
+
+    private void LoadWhale()
+    {
+        try
+        {
+            var assembly = Assembly.GetExecutingAssembly();
+            var name = Array.Find(assembly.GetManifestResourceNames(), n => n.EndsWith("whale.path.txt", StringComparison.Ordinal));
+            if (name is null) { Whale.Visibility = Visibility.Collapsed; return; }
+            using var stream = assembly.GetManifestResourceStream(name)!;
+            using var reader = new System.IO.StreamReader(stream);
+            var data = reader.ReadToEnd().Trim();
+            Whale.Data = Geometry.Parse(data);
+            Whale.Width = DotSize + 5;
+            Whale.Height = DotSize + 5;
+            Brand.Margin = new Thickness(Math.Round(7 * Scale), 0, 0, 0);
+        }
+        catch
+        {
+            Whale.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private static string StateColor(string state) => state switch
+    {
+        "waiting" => "#FFFFB020",
+        "running" => "#FFE6E9EE",
+        "error" => "#FFFF453A",
+        "done" => "#FF32D74B",
+        _ => "#FF6B7280",
+    };
+
+    private static int StateRank(string state) => state switch
+    {
+        "waiting" => 0,
+        "running" => 1,
+        "error" => 2,
+        "done" => 3,
+        _ => 4,
+    };
+
+    private static string Key(SessionInfo session) => $"{session.State}:{session.Since}";
+
+    private bool IsAcked(SessionInfo session) =>
+        _acked.TryGetValue(session.Id, out var key) && key == Key(session);
+
+    /// <summary>A row the human already opened leaves after a short grace period.</summary>
+    private static bool IsAckExpired(SessionInfo session) =>
+        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - session.Since > AckHideMs;
+
+    private static FrameworkElement MakeDot(double size, SolidColorBrush brush)
+    {
+        return new Ellipse
+        {
+            Width = size,
+            Height = size,
+            VerticalAlignment = VerticalAlignment.Center,
+            Fill = brush,
+        };
+    }
+
+    private FrameworkElement MakeSpinner(double size, string color)
+    {
+        var radius = (size - 2) / 2;
+        var center = size / 2;
+        var figure = new PathFigure { StartPoint = new Point(center, center - radius) };
+        figure.Segments.Add(new ArcSegment(
+            new Point(center - radius, center),
+            new Size(radius, radius),
+            0,
+            true,
+            SweepDirection.Clockwise,
+            true));
+        var geometry = new PathGeometry();
+        geometry.Figures.Add(figure);
+
+        var path = new Path
+        {
+            Data = geometry,
+            Width = size,
+            Height = size,
+            Stroke = Solid(color),
+            StrokeThickness = 1.8,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            VerticalAlignment = VerticalAlignment.Center,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+        };
+
+        var rotate = new RotateTransform(0);
+        path.RenderTransform = rotate;
+        rotate.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(900))
+        {
+            RepeatBehavior = RepeatBehavior.Forever,
+        });
+        return path;
+    }
+
+    private string Truncate(string text) =>
+        text.Length > TitleChars ? text[..(TitleChars - 1)] + "…" : text;
+
+    private void Rebuild()
+    {
+        Lights.Children.Clear();
+
+        var ordered = _sessions.Values
+            .Where(session => !(IsAcked(session) && IsAckExpired(session)))
+            .OrderBy(session => IsAcked(session) ? 1 : 0)
+            .ThenBy(session => StateRank(session.State))
+            .ThenBy(session => session.Since)
+            .ToList();
+
+        var shown = 0;
+        foreach (var session in ordered)
+        {
+            if (shown >= MaxLights) break;
+            shown++;
+
+            var acked = IsAcked(session);
+            var glyphColor = acked ? "#FF9AA4B2" : StateColor(session.State);
+
+            var panel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                Margin = new Thickness(0, 0, Gap, 0),
+                Tag = session,
+                // Null background is not hit-testable: the whole row would only
+                // react on the exact glyphs and the dot.
+                Background = Brushes.Transparent,
+            };
+
+            var mark = session.State == "running"
+                ? MakeSpinner(DotSize - 1, glyphColor)
+                : MakeDot(DotSize, Solid(glyphColor));
+
+            var title = string.IsNullOrWhiteSpace(session.Title)
+                ? (session.Id.Length > 8 ? "…" + session.Id[^6..] : session.Id)
+                : session.Title;
+
+            var label = new TextBlock
+            {
+                Text = Truncate(title),
+                FontSize = FontMain,
+                FontWeight = FontWeights.Normal,
+                Foreground = Solid(acked ? "#FFB4BCC8" : "#FFD8DEE9"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(LabelGap, 0, 0, 0),
+            };
+            TextOptions.SetTextFormattingMode(label, TextFormattingMode.Display);
+            TextOptions.SetTextRenderingMode(label, TextRenderingMode.Grayscale);
+
+            panel.Children.Add(mark);
+            panel.Children.Add(label);
+            panel.ToolTip = $"{title}\n{session.State}";
+            panel.MouseLeftButtonDown += (_, args) =>
+            {
+                args.Handled = true;
+                if (panel.Tag is not SessionInfo target) return;
+                _clicks++;
+                LogFocus($"click #{_clicks} id={target.Id} state={target.State}");
+                _pending = target.Id;
+                _acked[target.Id] = Key(target);
+                _signature = "";
+                FocusDsh();
+                LogFocus($"trace {_focusTrace}");
+            };
+
+            Lights.Children.Add(panel);
+
+            if (session.State == "waiting")
+            {
+                mark.BeginAnimation(OpacityProperty, new DoubleAnimation(1.0, 0.25, TimeSpan.FromMilliseconds(420))
+                {
+                    AutoReverse = true,
+                    RepeatBehavior = RepeatBehavior.Forever,
+                });
+            }
+        }
+
+        Hint.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Brand.Text = _lastPush != DateTime.MinValue && (DateTime.UtcNow - _lastPush).TotalSeconds < 6
+            ? "DSH"
+            : "DSH ·";
+
+        ApplyOpacity();
+        Place();
+    }
+
+    /// <summary>
+    /// Resting state is deliberately a little see-through so the strip does not
+    /// compete with whatever is underneath; pointing at it makes it solid. A
+    /// dead Host still dims hard, because that state must read as "no data".
+    /// </summary>
+    private void ApplyOpacity()
+    {
+        var connected = _lastPush != DateTime.MinValue
+            && (DateTime.UtcNow - _lastPush).TotalSeconds < 6;
+        var target = !connected ? 0.55 : _hovered ? 1.0 : 0.60;
+        if (Math.Abs(target - _opacityTarget) < 0.001) return;
+        _opacityTarget = target;
+        Shell.BeginAnimation(OpacityProperty, new DoubleAnimation(target, TimeSpan.FromMilliseconds(140)));
+    }
+
+    private void Tick()
+    {
+        // A quiet Host is not the same as quiet Sessions: once pushes stop the
+        // last snapshot goes stale, and stale green lights read as "still
+        // running". Drop them so the strip tells the truth.
+        if (_sessions.Count > 0
+            && _lastPush != DateTime.MinValue
+            && (DateTime.UtcNow - _lastPush).TotalSeconds > 30)
+        {
+            _sessions.Clear();
+            _acked.Clear();
+            _signature = "";
+        }
+
+        var signature = string.Join("|", _sessions.Values
+            .OrderBy(session => session.Id, StringComparer.Ordinal)
+            .Select(session => $"{session.Id}:{session.State}:{session.Title}:{session.Since}"));
+        ApplyOpacity();
+        if (signature == _signature) return;
+        _signature = signature;
+        Rebuild();
+    }
+
+    private void Place()
+    {
+        // Once the human positioned the strip, centering must never move it again
+        // (state changes re-enter here on every rebuild).
+        if (_pinned)
+        {
+            ClampToScreen();
+            return;
+        }
+
+        UpdateLayout();
+        var area = SystemParameters.WorkArea;
+        var width = ActualWidth;
+        if (width <= 0) return;
+        var left = Math.Round(area.Left + (area.Width - width) / 2);
+        left = Math.Min(Math.Max(left, area.Left), area.Right - width);
+        if (!double.IsNaN(_lastLeft) && Math.Abs(_lastLeft - left) < 1) return;
+        _lastLeft = left;
+        Left = left;
+        Top = area.Top + 8;
+    }
+
+    /// <summary>Keep a hand-placed strip on screen when its width changes.</summary>
+    private void ClampToScreen()
+    {
+        var area = SystemParameters.WorkArea;
+        var width = ActualWidth > 0 ? ActualWidth : Width;
+        if (double.IsNaN(Left) || double.IsNaN(Top)) return;
+        var left = Math.Min(Math.Max(Left, area.Left), Math.Max(area.Left, area.Right - width));
+        var top = Math.Min(Math.Max(Top, area.Top), Math.Max(area.Top, area.Bottom - ActualHeight));
+        if (Math.Abs(left - Left) > 0.5) Left = left;
+        if (Math.Abs(top - Top) > 0.5) Top = top;
+    }
+
+    // ----------------------------------------------------------- window chrome
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int index);
+    [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int index, int value);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr param);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int max);
+    [DllImport("user32.dll")] private static extern int GetWindowTextLength(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out WindowRect rect);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowRect { public int Left, Top, Right, Bottom; }
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr param);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int command);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int command);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool MessageBeep(uint type);
+    private const uint MbIconAsterisk = 0x00000040;
+    private const uint MbIconExclamation = 0x00000030;
+    private const uint MbIconHand = 0x00000010;
+    private const int SwRestore = 9;
+    private const uint WmSysCommand = 0x0112;
+    private static readonly IntPtr ScRestore = new(0xF120);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint attach, uint attachTo, bool doAttach);
+    [DllImport("user32.dll")] private static extern void SwitchToThisWindow(IntPtr hWnd, bool altTab);
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    private static readonly IntPtr HwndTop = new(0);
+    private static readonly IntPtr HwndTopmost = new(-1);
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoActivate = 0x0010;
+    [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    private const byte VkMenu = 0x12;
+    private const uint KeyEventKeyUp = 0x0002;
+
+    private const int GwlExStyle = -20;
+    private const int WsExToolWindow = 0x00000080;
+    private const int WsExNoActivate = 0x08000000;
+
+    private void HardenChrome()
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        var style = GetWindowLong(handle, GwlExStyle);
+        // ToolWindow keeps the strip out of Alt-Tab. WS_EX_NOACTIVATE is
+        // deliberately NOT set: a real click on a non-activating window does not
+        // grant this process foreground rights, which makes every later
+        // SetForegroundWindow(dsh) a no-op. Taking focus for the click and then
+        // handing it to DSH is the only path that survives the foreground lock.
+        SetWindowLong(handle, GwlExStyle, style | WsExToolWindow);
+        _selfHandle = handle;
+    }
+
+    private void RefreshDshHandle()
+    {
+        if (_dshHwnd != IntPtr.Zero && IsWindow(_dshHwnd)) return;
+        _dshHwnd = FindDshWindow();
+        if (_dshHwnd != IntPtr.Zero) return;
+
+        // Fallback: some launch layouts hide the main process from
+        // GetProcessesByName, so title matching is only the primary path.
+        foreach (var process in Process.GetProcessesByName("DeepSeek Harness"))
+        {
+            if (process.MainWindowHandle != IntPtr.Zero)
+            {
+                _dshHwnd = process.MainWindowHandle;
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Find the DSH window by title. Process enumeration is unreliable here: the
+    /// strip only sees a subset of the Desktop's helper processes, and the one
+    /// that owns the window is often not in that list.
+    /// </summary>
+    private static IntPtr FindDshWindow()
+    {
+        var found = IntPtr.Zero;
+        EnumWindows((handle, _) =>
+        {
+            if (!IsWindowVisible(handle)) return true;
+            var length = GetWindowTextLength(handle);
+            if (length <= 0) return true;
+            var text = new StringBuilder(length + 1);
+            GetWindowText(handle, text, text.Capacity);
+            var title = text.ToString();
+            if (title.EndsWith("DeepSeek Harness", StringComparison.Ordinal) && title.Contains('—'))
+            {
+                found = handle;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    private void FocusDsh()
+    {
+        var handle = _dshHwnd;
+        _focusTrace = $"want={handle.ToInt64()} valid={IsWindow(handle)} fg0={GetForegroundWindow().ToInt64()}";
+        if (handle == IntPtr.Zero || !IsWindow(handle)) return;
+
+        // Restoring another process's minimised window must go through the async
+        // variant: the synchronous ShowWindow is unreliable across threads, and a
+        // foreground set on a minimised window is what made the strip look dead.
+        if (IsIconic(handle))
+        {
+            ShowWindowAsync(handle, SwRestore);
+            if (IsIconic(handle))
+            {
+                PostMessage(handle, WmSysCommand, ScRestore, IntPtr.Zero);
+            }
+            if (IsIconic(handle))
+            {
+                ShowWindow(handle, SwRestore);
+            }
+            _focusTrace += $" restore={!IsIconic(handle)}";
+        }
+
+        // Z-order is not subject to the foreground lock: even when focus cannot
+        // be handed over, the window must become visible above everything else.
+        SetWindowPos(handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        SetWindowPos(handle, HwndTop, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        BringWindowToTop(handle);
+
+        if (Raised(handle))
+        {
+            _focusTrace += " plain=ok";
+            ScheduleForegroundCheck();
+            return;
+        }
+        _focusTrace += " plain=no";
+
+        // A foreground grant handed out for a single input event is taken back as
+        // soon as the system re-evaluates it. The durable way is to legitimately
+        // become the foreground process first (this process just handled a
+        // click), then hand the foreground to DSH from that position.
+        var self = _selfHandle != IntPtr.Zero ? _selfHandle : new WindowInteropHelper(this).Handle;
+        var style = GetWindowLong(self, GwlExStyle);
+        SetWindowLong(self, GwlExStyle, style & ~WsExNoActivate);
+        try
+        {
+            SetForegroundWindow(self);
+            _focusTrace += $" self={GetForegroundWindow() == self}";
+
+            if (Raised(handle))
+            {
+                _focusTrace += " handoff=ok";
+                ScheduleForegroundCheck();
+                return;
+            }
+
+            keybd_event(VkMenu, 0, 0, UIntPtr.Zero);
+            keybd_event(VkMenu, 0, KeyEventKeyUp, UIntPtr.Zero);
+            if (Raised(handle))
+            {
+                _focusTrace += " alt=ok";
+                ScheduleForegroundCheck();
+                return;
+            }
+
+            SwitchToThisWindow(handle, true);
+            _focusTrace += $" switch=no fg1={GetForegroundWindow().ToInt64()}";
+            ScheduleForegroundCheck();
+        }
+        finally
+        {
+            SetWindowLong(self, GwlExStyle, style);
+        }
+    }
+
+    /// <summary>Records where the foreground ended up, after the hand-off settled.</summary>
+    private void ScheduleForegroundCheck()
+    {
+        var target = _dshHwnd;
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            var foreground = GetForegroundWindow();
+            LogFocus($"settled fg={foreground.ToInt64()} target={target.ToInt64()}"
+                + $" targetVisible={IsWindowVisible(target)} targetIconic={IsIconic(target)}"
+                + $" targetRect={DescribeRect(target)} fgRect={DescribeRect(foreground)}");
+        };
+        timer.Start();
+    }
+
+    private static string DescribeRect(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero || !GetWindowRect(handle, out var rect)) return "none";
+        return $"{rect.Left},{rect.Top},{rect.Right - rect.Left}x{rect.Bottom - rect.Top}";
+    }
+
+    private static readonly string FocusLogPath =
+        System.IO.Path.Combine(AppContext.BaseDirectory, "focus.log");
+
+    private static void LogFocus(string line)
+    {
+        try
+        {
+            System.IO.File.AppendAllText(FocusLogPath, $"{DateTime.Now:HH:mm:ss.fff} {line}\n");
+        }
+        catch
+        {
+            // Diagnostics must never break the strip.
+        }
+    }
+
+    private static bool Raised(IntPtr handle)
+    {
+        SetForegroundWindow(handle);
+        return GetForegroundWindow() == handle;
+    }
+
+    // ------------------------------------------------------------- http server
+    private void ServeLoop()
+    {
+        var listener = _listener;
+        if (listener is null) return;
+
+        while (true)
+        {
+            TcpClient client;
+            try { client = listener.AcceptTcpClient(); }
+            catch { return; }
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    using (client)
+                    {
+                        client.ReceiveTimeout = 500;
+                        var stream = client.GetStream();
+                        var request = ReadRequest(stream);
+                        if (request is null) return;
+                        var (method, path, body) = request.Value;
+
+                        var response = "{}";
+                        Dispatcher.Invoke(() => response = Handle(method, path, body));
+
+                        var bytes = Encoding.UTF8.GetBytes(response);
+                        var head = Encoding.ASCII.GetBytes(
+                            "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: application/json\r\n" +
+                            "Access-Control-Allow-Origin: *\r\n" +
+                            "Access-Control-Allow-Headers: content-type\r\n" +
+                            "Access-Control-Allow-Private-Network: true\r\n" +
+                            $"Content-Length: {bytes.Length}\r\n" +
+                            "Connection: close\r\n\r\n");
+                        stream.Write(head);
+                        stream.Write(bytes);
+                        stream.Flush();
+                    }
+                }
+                catch
+                {
+                    try { client.Close(); } catch { /* client already gone */ }
+                }
+            });
+        }
+    }
+
+    private static (string Method, string Path, string Body)? ReadRequest(NetworkStream stream)
+    {
+        var buffer = new byte[8192];
+        var text = new StringBuilder();
+        var deadline = DateTime.UtcNow.AddMilliseconds(400);
+
+        while (DateTime.UtcNow < deadline)
+        {
+            if (!stream.DataAvailable)
+            {
+                if (text.ToString().Contains("\r\n\r\n", StringComparison.Ordinal)) break;
+                Thread.Sleep(4);
+                continue;
+            }
+            var read = stream.Read(buffer, 0, buffer.Length);
+            if (read <= 0) break;
+            text.Append(Encoding.UTF8.GetString(buffer, 0, read));
+            if (text.ToString().Contains("\r\n\r\n", StringComparison.Ordinal)) break;
+        }
+
+        var raw = text.ToString();
+        if (raw.Length == 0) return null;
+
+        var split = raw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        var head = split >= 0 ? raw[..split] : raw;
+        var body = split >= 0 ? raw[(split + 4)..] : "";
+        var lines = head.Split("\r\n");
+        var parts = lines[0].Split(' ');
+        var method = parts.Length > 0 ? parts[0] : "";
+        var path = parts.Length > 1 ? parts[1].Split('?')[0] : "/";
+
+        var length = 0;
+        foreach (var line in lines)
+        {
+            if (line.StartsWith("content-length:", StringComparison.OrdinalIgnoreCase))
+            {
+                int.TryParse(line[15..].Trim(), out length);
+            }
+        }
+
+        while (body.Length < length && DateTime.UtcNow < deadline)
+        {
+            if (!stream.DataAvailable) { Thread.Sleep(4); continue; }
+            var read = stream.Read(buffer, 0, buffer.Length);
+            if (read <= 0) break;
+            body += Encoding.UTF8.GetString(buffer, 0, read);
+        }
+
+        return (method, path, body);
+    }
+
+    private string Handle(string method, string path, string body)
+    {
+        if (method == "POST" && path == "/snapshot")
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+                if (document.RootElement.TryGetProperty("sessions", out var sessions) && sessions.ValueKind == JsonValueKind.Array)
+                {
+                    var seen = new HashSet<string>();
+                    foreach (var item in sessions.EnumerateArray())
+                    {
+                        var id = item.TryGetProperty("id", out var idElement) ? idElement.GetString() ?? "" : "";
+                        if (id.Length == 0) continue;
+                        seen.Add(id);
+                        _sessions[id] = new SessionInfo
+                        {
+                            Id = id,
+                            Title = item.TryGetProperty("title", out var titleElement) ? titleElement.GetString() ?? "" : "",
+                            State = item.TryGetProperty("state", out var stateElement) ? stateElement.GetString() ?? "idle" : "idle",
+                            Since = item.TryGetProperty("since", out var sinceElement) && sinceElement.TryGetInt64(out var since) ? since : 0,
+                        };
+                    }
+                    foreach (var id in _sessions.Keys.Where(k => !seen.Contains(k)).ToList())
+                    {
+                        _sessions.Remove(id);
+                    }
+                    foreach (var id in _acked.Keys.Where(k => !_sessions.ContainsKey(k)).ToList())
+                    {
+                        _acked.Remove(id);
+                    }
+
+                    // Sound rides on state changes, which only the Host can see.
+                    foreach (var id in seen)
+                    {
+                        var state = _sessions[id].State;
+                        if (_lastStates.TryGetValue(id, out var previous) && previous != state)
+                        {
+                            ConsiderSound(previous, state);
+                        }
+                        _lastStates[id] = state;
+                    }
+                    foreach (var id in _lastStates.Keys.Where(k => !seen.Contains(k)).ToList())
+                    {
+                        _lastStates.Remove(id);
+                    }
+                }
+                _lastPush = DateTime.UtcNow;
+            }
+            catch
+            {
+                // A malformed body must never take the server down.
+            }
+            return "{\"ok\":true}";
+        }
+
+        if (method == "POST" && path == "/host-ready")
+        {
+            _lastPush = DateTime.UtcNow;
+            return "{\"ok\":true}";
+        }
+
+        if (method == "POST" && path == "/ack")
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+                var id = document.RootElement.TryGetProperty("sessionId", out var idElement) ? idElement.GetString() ?? "" : "";
+                var result = document.RootElement.TryGetProperty("result", out var resultElement) ? resultElement.GetString() ?? "" : "";
+                _lastAck = $"{id} {result}";
+                if (result.StartsWith("failed", StringComparison.Ordinal) && id.Length > 0)
+                {
+                    _acked.Remove(id);
+                    _signature = "";
+                }
+            }
+            catch
+            {
+                // ignore malformed ack
+            }
+            _pending = null;
+            return "{\"ok\":true}";
+        }
+
+        if (method == "GET" && path == "/pending")
+        {
+            var id = _pending;
+            _pending = null;
+            return id is null ? "{\"sessionId\":null}" : $"{{\"sessionId\":\"{id}\"}}";
+        }
+
+        if (method == "GET" && path == "/diag")
+        {
+            var seen = new List<object>();
+            try
+            {
+                foreach (var process in Process.GetProcessesByName("DeepSeek Harness"))
+                {
+                    string title;
+                    try { title = process.MainWindowTitle; } catch { title = "<err>"; }
+                    seen.Add(new { pid = process.Id, hwnd = process.MainWindowHandle.ToInt64(), title });
+                }
+            }
+            catch (Exception error)
+            {
+                seen.Add(new { error = error.Message });
+            }
+            return JsonSerializer.Serialize(new { cached = _dshHwnd.ToInt64(), processes = seen });
+        }
+
+        if (method == "GET" && path == "/focus")
+        {
+            // Diagnostics hook: isolates "can this process raise DSH at all" from
+            // "did the click land on a light".
+            FocusDsh();
+            return "{\"ok\":true}";
+        }
+
+        if (method == "GET" && path == "/state")
+        {
+            var sessions = _sessions.Values.Select(session => new
+            {
+                id = session.Id,
+                title = session.Title,
+                state = session.State,
+                since = session.Since,
+                muted = IsAcked(session),
+            }).ToList();
+
+            var payload = new
+            {
+                pending = _pending,
+                lastAck = _lastAck,
+                clicks = _clicks,
+                focusTrace = _focusTrace,
+                connected = _lastPush != DateTime.MinValue && (DateTime.UtcNow - _lastPush).TotalSeconds < 6,
+                sessions,
+            };
+            return JsonSerializer.Serialize(payload);
+        }
+
+        return "{\"ok\":true}";
+    }
+}

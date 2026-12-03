@@ -1,0 +1,3 @@
+- insert:
+    - id: dsh-status-bridge
+      name: 'dsh-lights-bridge'

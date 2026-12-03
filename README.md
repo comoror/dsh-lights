@@ -1,0 +1,88 @@
+# DSH Lights
+
+An always-on-top status strip for [DeepSeek Harness](https://github.com/deepseek-ai/dsh): one light per Session, so you can see who is running, who is waiting for you, and what just finished — without opening the app window.
+
+![preview](docs/preview.png)
+
+Two pieces, deliberately separate:
+
+| Piece | What it does |
+|---|---|
+| `plugin/` | A DSH bundle. Watches Session and Agent events, folds them into one state per Session, and pushes whole snapshots to `127.0.0.1:17800`. Its client half answers "the human clicked light X" by opening that Session. |
+| `app/` | A WPF strip on Windows. Renders the snapshots, handles clicks, remembers where you put it. Keeps no history — a restarted strip resynchronises on the next push. |
+
+## Lights
+
+| Glyph | State | Meaning |
+|---|---|---|
+| 🌀 spinning 3/4 arc | `running` | a turn is open |
+| 🟢 green | `done` | finished, you have not looked at it yet |
+| 🟡 amber, blinking | `waiting` | a human decision is owed: an approval or a question |
+| 🔴 red | `error` | the last turn failed |
+| ⚫ grey | `idle` | known, quiet |
+
+Clicking a light raises the DSH window, opens that Session, and greys the row out as "seen". A seen row leaves after 10 minutes; an unseen finished row stays for 2 hours.
+
+## Requirements
+
+- Windows 10/11
+- .NET 9 Desktop Runtime (for the prebuilt exe) or the .NET SDK to build
+- DeepSeek Harness, Desktop or Web
+
+## Install
+
+**1. The DSH plugin.** From a DSH session with `plugin_manager` available, install the `plugin/` directory:
+
+```
+plugin_manager action=install_bundle target=<absolute path to plugin/>
+```
+
+Without that tool, open DSH → **Plugins** → **Add plugin** and point it at the same directory. Changes apply live and survive restarts.
+
+**2. The strip.** Download `dsh-lights.exe` from Releases, or build it yourself (below), then run it. It listens on `127.0.0.1:17800` only; nothing leaves the machine.
+
+## Using it
+
+| Action | Effect |
+|---|---|
+| Click a light | raise DSH, open that Session, grey the row |
+| Drag the whale + `DSH` block | move the strip; the position is remembered |
+| Right-click anywhere | 回到顶部居中 / 开机自启 / 提示音 / 退出 |
+| Short beep on `done`, `waiting`, `error` | toggle in the same menu |
+
+State lives in `%LOCALAPPDATA%\dsh-lights\` (`window.txt`, `sound.txt`). Deleting it is the same as resetting the position.
+
+## Build
+
+```powershell
+cd app
+dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true
+# app\bin\Release\net9.0-windows\win-x64\publish\dsh-lights.exe
+```
+
+Swap `--self-contained false` for `true` to ship a runtime-free ~150 MB build. Change `Scale` at the top of `MainWindow.xaml.cs` to resize the whole strip.
+
+## Protocol
+
+The strip is a dumb renderer over a tiny local HTTP surface:
+
+| Endpoint | Caller | Purpose |
+|---|---|---|
+| `POST /snapshot` | plugin host half | full state snapshot |
+| `POST /host-ready` | plugin host half | handshake |
+| `GET /pending` | plugin client half | take the clicked Session id |
+| `POST /ack` | plugin client half | report whether the switch worked |
+| `GET /state` | you | current lights, pending id, focus trace |
+| `GET /diag` | you | what the strip sees of the DSH processes |
+| `GET /focus` | you | run the raise-window logic without a click |
+
+## Known limits
+
+- Windows only. The strip is WPF and uses Win32 for the always-on-top, no-taskbar behaviour.
+- A turn already running when the plugin mounts does not appear until its next event: the plugin learns state from the live feed and deliberately does not replay the Session log.
+- Raising DSH depends on the window being restorable; a window minimised to tray by another tool may still need one manual click.
+- Subagent Sessions are folded into their parent and never get their own light.
+
+## License
+
+MIT. The whale mark is DeepSeek's own artwork, extracted from the DSH favicon; it is used here only to label the strip.

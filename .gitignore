@@ -1,0 +1,13 @@
+# .NET build output
+app/bin/
+app/obj/
+*.user
+*.suo
+
+# Runtime artifacts
+*.exe
+*.pdb
+focus.log
+
+# Local state
+*.log
