@@ -142,26 +142,125 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// One short system sound per meaningful transition. Done is the quiet
-    /// "freed up" cue, waiting needs a decision, error needs attention. Repeated
-    /// lanes finishing together must not turn into a machine gun.
+    /// One distinct cue per meaningful transition. The tones are synthesised
+    /// instead of delegated to MessageBeep on purpose: system sound schemes
+    /// frequently map several events to the same WAV, and "finished" sounding
+    /// exactly like "needs your decision" defeats the point.
     /// </summary>
     private void ConsiderSound(string previous, string current)
     {
         if (!_soundEnabled) return;
 
-        uint tone;
+        string? file;
+        (int Frequency, int Milliseconds)[] fallback;
+        var gain = 1.0;
+
         switch (current)
         {
-            case "waiting": tone = MbIconExclamation; break;
-            case "error": tone = MbIconHand; break;
-            case "done" when previous is "running" or "waiting": tone = MbIconAsterisk; break;
-            default: return;
+            case "waiting":
+                // Windows "Exclamation": a restrained two-tone nudge.
+                file = MediaPath("Windows Exclamation.wav");
+                fallback = [(660, 90), (990, 110)];
+                break;
+            case "error":
+                // "Critical Stop": the shortest cue Windows ships that still
+                // sounds like something went wrong.
+                file = MediaPath("Windows Critical Stop.wav");
+                fallback = [(520, 90), (392, 90), (294, 120)];
+                break;
+            case "done" when previous is "running" or "waiting":
+                // "tada" is the one Windows cue that reads as "that is done".
+                file = MediaPath("tada.wav");
+                fallback = [(587, 130)];
+                gain = 0.60;
+                break;
+            default:
+                return;
         }
 
+        // Trimmed or non-standard Windows: fall back to the synthesised cue.
+        if (!System.IO.File.Exists(file)) file = null;
+
+        // Several lanes finishing together must not become a machine gun.
         if ((DateTime.UtcNow - _lastSoundAt).TotalSeconds < 2) return;
         _lastSoundAt = DateTime.UtcNow;
-        MessageBeep(tone);
+
+        if (file is not null) PlayWaveFile(file);
+        else PlayTones(fallback, gain);
+    }
+
+    private static string MediaPath(string name) => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Media", name);
+
+    private static void PlayWaveFile(string path)
+    {
+        try
+        {
+            PlaySoundFile(path, IntPtr.Zero, SndFilename | SndAsync | SndNoDefault);
+        }
+        catch
+        {
+            // No audio device: silence beats a crash.
+        }
+    }
+
+    private static IntPtr _soundBuffer = IntPtr.Zero;
+
+    private static void PlayTones((int Frequency, int Milliseconds)[] notes, double gain)
+    {
+        try
+        {
+            var wav = BuildWave(notes, gain);
+            if (_soundBuffer != IntPtr.Zero) Marshal.FreeHGlobal(_soundBuffer);
+            _soundBuffer = Marshal.AllocHGlobal(wav.Length);
+            Marshal.Copy(wav, 0, _soundBuffer, wav.Length);
+            PlaySoundMem(_soundBuffer, IntPtr.Zero, SndMemory | SndAsync | SndNoDefault);
+        }
+        catch
+        {
+            // No audio device, no permission: silence beats a crash.
+        }
+    }
+
+    /// <summary>16-bit mono PCM at 22 kHz with short fades, so notes do not click.</summary>
+    private static byte[] BuildWave((int Frequency, int Milliseconds)[] notes, double gain)
+    {
+        const int rate = 22050;
+        var amplitude = 9000 * gain;
+        var samples = new List<short>();
+
+        foreach (var (frequency, milliseconds) in notes)
+        {
+            var count = rate * milliseconds / 1000;
+            var fade = Math.Max(1, rate / 100); // 10ms attack/release: no edge click
+            for (var i = 0; i < count; i++)
+            {
+                var envelope = Math.Min(1.0, Math.Min((double)i / fade, (double)(count - i) / fade));
+                var value = Math.Sin(2 * Math.PI * frequency * i / rate) * amplitude * envelope;
+                samples.Add((short)value);
+            }
+            for (var i = 0; i < rate / 40; i++) samples.Add(0);
+        }
+
+        using var stream = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(stream);
+        var dataBytes = samples.Count * 2;
+        writer.Write("RIFF"u8.ToArray());
+        writer.Write(36 + dataBytes);
+        writer.Write("WAVE"u8.ToArray());
+        writer.Write("fmt "u8.ToArray());
+        writer.Write(16);
+        writer.Write((short)1);
+        writer.Write((short)1);
+        writer.Write(rate);
+        writer.Write(rate * 2);
+        writer.Write((short)2);
+        writer.Write((short)16);
+        writer.Write("data"u8.ToArray());
+        writer.Write(dataBytes);
+        foreach (var sample in samples) writer.Write(sample);
+        writer.Flush();
+        return stream.ToArray();
     }
 
     // ------------------------------------------------------------- lifecycle
@@ -596,9 +695,14 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hWnd, int command);
     [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool MessageBeep(uint type);
-    private const uint MbIconAsterisk = 0x00000040;
-    private const uint MbIconExclamation = 0x00000030;
-    private const uint MbIconHand = 0x00000010;
+    [DllImport("winmm.dll", EntryPoint = "PlaySoundW", CharSet = CharSet.Unicode)]
+    private static extern bool PlaySoundMem(IntPtr data, IntPtr module, uint flags);
+    [DllImport("winmm.dll", EntryPoint = "PlaySoundW", CharSet = CharSet.Unicode)]
+    private static extern bool PlaySoundFile(string file, IntPtr module, uint flags);
+    private const uint SndAsync = 0x0001;
+    private const uint SndMemory = 0x0004;
+    private const uint SndNoDefault = 0x0002;
+    private const uint SndFilename = 0x00020000;
     private const int SwRestore = 9;
     private const uint WmSysCommand = 0x0112;
     private static readonly IntPtr ScRestore = new(0xF120);

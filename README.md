@@ -48,7 +48,19 @@ Without that tool, open DSH → **Plugins** → **Add plugin** and point it at t
 | Click a light | raise DSH, open that Session, grey the row |
 | Drag the whale + `DSH` block | move the strip; the position is remembered |
 | Right-click anywhere | 回到顶部居中 / 开机自启 / 提示音 / 退出 |
-| Short beep on `done`, `waiting`, `error` | toggle in the same menu |
+| Short cue on `done`, `waiting`, `error` | toggle in the same menu |
+
+### Sounds
+
+| Transition | Cue | Fallback if the WAV is missing |
+|---|---|---|
+| → `done` | `%WINDIR%\Media\tada.wav` | synthesised 587 Hz ping |
+| → `waiting` | `%WINDIR%\Media\Windows Exclamation.wav` | synthesised 660→990 Hz |
+| → `error` | `%WINDIR%\Media\Windows Critical Stop.wav` | synthesised 520→392→294 Hz |
+
+Windows cues are referenced at runtime, not bundled: no Microsoft audio ships in this repo. Why not `MessageBeep`: sound schemes routinely map several events to the same WAV (on the author's machine `Asterisk` and `Exclamation` were literally the same file), so "finished" and "needs your decision" would sound identical. Playing a specific WAV is deterministic; the synthesised fallback keeps the three cues distinguishable on trimmed installs.
+
+Cues are debounced to one per 2 seconds, so several lanes finishing together do not become a machine gun.
 
 State lives in `%LOCALAPPDATA%\dsh-lights\` (`window.txt`, `sound.txt`). Deleting it is the same as resetting the position.
 
