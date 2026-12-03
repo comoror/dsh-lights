@@ -364,14 +364,12 @@ public partial class MainWindow : Window
         autostart.Click += (_, _) => SetAutostart(autostart.IsChecked);
         menu.Items.Add(autostart);
 
-        // Naming the state in the header matters: a bare checkbox on a menu item
-        // is easy to miss, and "no sound" has to be discoverable for people who
-        // find the cues intrusive.
-        var sound = new MenuItem { Header = SoundHeader() };
+        // A checkbox is the conventional affordance for a toggle; naming the
+        // state in the header as well was redundant and looked busy.
+        var sound = new MenuItem { Header = "提示音", IsCheckable = true, IsChecked = _soundEnabled };
         sound.Click += (_, _) =>
         {
-            _soundEnabled = !_soundEnabled;
-            sound.Header = SoundHeader();
+            _soundEnabled = sound.IsChecked;
             SaveSound();
         };
         menu.Items.Add(sound);
@@ -384,8 +382,6 @@ public partial class MainWindow : Window
         }));
         return menu;
     }
-
-    private string SoundHeader() => _soundEnabled ? "提示音：开" : "提示音：关";
 
     private static MenuItem Item(string header, Action action)
     {
