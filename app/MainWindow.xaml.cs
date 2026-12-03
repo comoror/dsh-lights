@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -57,6 +58,11 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, SolidColorBrush> _brushes = new();
     private bool _soundEnabled;
     private DateTime _lastSoundAt = DateTime.MinValue;
+    private bool _updateCheckEnabled;
+    private MenuItem? _checkItem;
+    private string? _latestTag;
+    private string? _releaseUrl;
+    private string _updateSummary = "unchecked";
     private string? _pending;
     private string _lastAck = "";
     private DateTime _lastPush = DateTime.MinValue;
@@ -115,8 +121,15 @@ public partial class MainWindow : Window
         };
         _timer.Start();
 
-        Loaded += (_, _) => Place();
+        Loaded += async (_, _) =>
+        {
+            Place();
+            if (!_updateCheckEnabled) return;
+            await Task.Delay(3000);
+            await CheckForUpdatesAsync(manual: false);
+        };
         _soundEnabled = LoadSound();
+        _updateCheckEnabled = LoadUpdateCheck();
         RestorePosition();
         ContextMenu = BuildMenu();
 
@@ -279,6 +292,193 @@ public partial class MainWindow : Window
         return stream.ToArray();
     }
 
+    // ------------------------------------------------------------------ update
+    // Primary source: a static manifest on the author's update site. No rate
+    // limit, and it carries sha256 + release notes; the GitHub API is only the
+    // fallback because anonymous calls are capped at 60/hour per IP.
+    private const string ManifestUrl = "https://update.0310298.com/dsh-lights/version.json";
+    private const string LatestReleaseApi =
+        "https://api.github.com/repos/comoror/dsh-lights/releases/latest";
+    private const string ReleasesPage = "https://github.com/comoror/dsh-lights/releases";
+
+    private sealed record UpdateInfo(string Version, string? DownloadUrl, string? Notes);
+
+    private static readonly HttpClient Http = CreateHttp();
+
+    private static HttpClient CreateHttp()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+        // GitHub rejects requests without a User-Agent.
+        client.DefaultRequestHeaders.UserAgent.ParseAdd($"dsh-lights/{CurrentVersion}");
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        return client;
+    }
+
+    private static string CurrentVersion
+    {
+        get
+        {
+            var version = typeof(MainWindow).Assembly.GetName().Version;
+            return version is null ? "0.0.0" : $"{version.Major}.{version.Minor}.{version.Build}";
+        }
+    }
+
+    private static string UpdateFile => System.IO.Path.Combine(StateDir, "update.txt");
+
+    private static bool LoadUpdateCheck()
+    {
+        try
+        {
+            return !System.IO.File.Exists(UpdateFile)
+                || System.IO.File.ReadAllText(UpdateFile).Trim() != "off";
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private void SaveUpdateCheck()
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(StateDir);
+            System.IO.File.WriteAllText(UpdateFile, _updateCheckEnabled ? "on" : "off");
+        }
+        catch
+        {
+            // A read-only profile just forgets the preference.
+        }
+    }
+
+    private async Task CheckForUpdatesAsync(bool manual)
+    {
+        if (_checkItem is not null) _checkItem.Header = manual ? "检查更新（查询中…）" : "检查更新";
+
+        var info = await FetchUpdateInfoAsync();
+        if (info is null)
+        {
+            _updateSummary = "failed";
+            if (_checkItem is not null) _checkItem.Header = "检查更新";
+            if (manual) MessageBox.Show("检查更新失败：网络不可用或没有发布版本。", "DSH Lights");
+            return;
+        }
+
+        var behind = CompareVersions(info.Version, CurrentVersion) > 0;
+        _latestTag = info.Version;
+        _releaseUrl = info.DownloadUrl ?? ReleasesPage;
+        _updateSummary = $"current={CurrentVersion} latest={info.Version} behind={behind}";
+        LogFocus($"update {_updateSummary}");
+
+        if (_checkItem is not null)
+        {
+            _checkItem.Header = behind ? $"检查更新（{info.Version} 可用）" : "检查更新";
+        }
+
+        if (!behind)
+        {
+            if (manual) MessageBox.Show($"已是最新版本 v{CurrentVersion}。", "DSH Lights");
+            return;
+        }
+
+        var body = $"发现新版本 {info.Version}（当前 v{CurrentVersion}）。";
+        if (!string.IsNullOrWhiteSpace(info.Notes)) body += $"\n\n{info.Notes.Trim()}";
+
+        if (manual)
+        {
+            var answer = MessageBox.Show($"{body}\n\n现在打开下载页？", "DSH Lights",
+                MessageBoxButton.YesNo, MessageBoxImage.Information);
+            if (answer == MessageBoxResult.Yes) OpenReleasePage();
+        }
+        else if (!_updateNotified)
+        {
+            _updateNotified = true;
+            _ = Dispatcher.BeginInvoke(new Action(() =>
+                MessageBox.Show($"{body}\n\n右键菜单「检查更新」里可以打开下载页。", "DSH Lights")));
+        }
+    }
+
+    private async Task<UpdateInfo?> FetchUpdateInfoAsync()
+    {
+        try
+        {
+            using var response = await Http.GetAsync(ManifestUrl);
+            if (response.IsSuccessStatusCode)
+            {
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                var root = document.RootElement;
+                var version = root.TryGetProperty("version", out var v) ? v.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(version))
+                {
+                    return new UpdateInfo(
+                        version!,
+                        root.TryGetProperty("download_url", out var d) ? d.GetString() : null,
+                        root.TryGetProperty("notes", out var n) ? n.GetString() : null);
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            LogFocus($"manifest failed: {error.GetType().Name}");
+        }
+
+        try
+        {
+            using var response = await Http.GetAsync(LatestReleaseApi);
+            if (response.StatusCode == HttpStatusCode.NotFound) return null;
+            response.EnsureSuccessStatusCode();
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var root = document.RootElement;
+            var tag = root.TryGetProperty("tag_name", out var t) ? t.GetString() : null;
+            if (string.IsNullOrWhiteSpace(tag)) return null;
+            return new UpdateInfo(
+                tag!,
+                root.TryGetProperty("html_url", out var u) ? u.GetString() : null,
+                root.TryGetProperty("body", out var b) ? b.GetString() : null);
+        }
+        catch (Exception error)
+        {
+            LogFocus($"release api failed: {error.GetType().Name}");
+            return null;
+        }
+    }
+
+    private bool _updateNotified;
+
+    private void OpenReleasePage()
+    {
+        var url = _releaseUrl ?? ReleasesPage;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch
+        {
+            // No browser association: the URL is in the log.
+        }
+    }
+
+    /// <summary>Compares dotted versions, ignoring a leading v and any suffix.</summary>
+    private static int CompareVersions(string left, string right)
+    {
+        static int[] Parts(string value) => value
+            .TrimStart('v', 'V')
+            .Split('-')[0]
+            .Split('.')
+            .Select(part => int.TryParse(part, out var number) ? number : 0)
+            .ToArray();
+
+        var a = Parts(left);
+        var b = Parts(right);
+        for (var i = 0; i < Math.Max(a.Length, b.Length); i++)
+        {
+            var x = i < a.Length ? a[i] : 0;
+            var y = i < b.Length ? b[i] : 0;
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return 0;
+    }
+
     // ------------------------------------------------------------- lifecycle
     private static string StateDir => System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "dsh-lights");
@@ -373,6 +573,18 @@ public partial class MainWindow : Window
             SaveSound();
         };
         menu.Items.Add(sound);
+
+        var checkAuto = new MenuItem { Header = "启动时检查更新", IsCheckable = true, IsChecked = _updateCheckEnabled };
+        checkAuto.Click += (_, _) =>
+        {
+            _updateCheckEnabled = checkAuto.IsChecked;
+            SaveUpdateCheck();
+        };
+        menu.Items.Add(checkAuto);
+
+        _checkItem = new MenuItem { Header = "检查更新" };
+        _checkItem.Click += async (_, _) => await CheckForUpdatesAsync(manual: true);
+        menu.Items.Add(_checkItem);
 
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("退出 DSH Lights", () =>
@@ -1138,6 +1350,13 @@ public partial class MainWindow : Window
             return "{\"ok\":true}";
         }
 
+        if (method == "GET" && path == "/update")
+        {
+            // Diagnostics hook: run a check without clicking the menu.
+            _ = CheckForUpdatesAsync(manual: false);
+            return "{\"ok\":true}";
+        }
+
         if (method == "GET" && path == "/state")
         {
             var sessions = _sessions.Values.Select(session => new
@@ -1155,6 +1374,8 @@ public partial class MainWindow : Window
                 lastAck = _lastAck,
                 clicks = _clicks,
                 focusTrace = _focusTrace,
+                version = CurrentVersion,
+                update = _updateSummary,
                 connected = _lastPush != DateTime.MinValue && (DateTime.UtcNow - _lastPush).TotalSeconds < 6,
                 sessions,
             };

@@ -47,7 +47,7 @@ Without that tool, open DSH → **Plugins** → **Add plugin** and point it at t
 |---|---|
 | Click a light | raise DSH, open that Session, grey the row |
 | Drag the whale + `DSH` block | move the strip; the position is remembered |
-| Right-click anywhere | 回到顶部居中 / 开机自启 / 提示音 / 退出 |
+| Right-click anywhere | 回到顶部居中 / 开机自启 / 提示音 / 启动时检查更新 / 检查更新 / 退出 |
 | Cue on `done` / `waiting` / `error` | **off by default**; enable from the right-click menu |
 
 ### Sounds
@@ -89,6 +89,14 @@ The strip is a dumb renderer over a tiny local HTTP surface:
 | `GET /state` | you | current lights, pending id, focus trace |
 | `GET /diag` | you | what the strip sees of the DSH processes |
 | `GET /focus` | you | run the raise-window logic without a click |
+
+## Updates
+
+The strip checks `https://update.0310298.com/dsh-lights/version.json` — a static manifest on the author's update site — about three seconds after launch, once per run, and on demand from the right-click menu. When a newer version exists, the menu item reads `检查更新（vX.Y.Z 可用）` and the dialog offers to open the download page. Nothing is downloaded or replaced automatically.
+
+The manifest is tried first because unauthenticated GitHub API calls are capped at 60/hour per IP and everyone behind a NAT shares that budget; the GitHub release API is only a fallback. `GET http://127.0.0.1:17800/state` reports the verdict as `update: current=… latest=… behind=…`.
+
+Release procedure: [docs/releasing.md](docs/releasing.md).
 
 ## Known limits
 

@@ -1,0 +1,64 @@
+# Releasing
+
+The strip checks for updates against a static manifest:
+
+```
+https://update.0310298.com/dsh-lights/version.json
+```
+
+Falling back to GitHub's release API only if that manifest is unreachable. A release is therefore **two** steps: publish the GitHub release, then publish the manifest that points at it.
+
+## 1. Bump the version
+
+`app/dsh-lights.csproj`:
+
+```xml
+<Version>0.2.0</Version>
+```
+
+The app reports this at runtime and compares it against the manifest.
+
+## 2. Build and publish
+
+```powershell
+cd app
+dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true
+# app\bin\Release\net9.0-windows\win-x64\publish\dsh-lights.exe
+```
+
+```powershell
+gh release create v0.2.0 .\app\bin\Release\net9.0-windows\win-x64\publish\dsh-lights.exe `
+  --title 'v0.2.0' --notes 'what changed'
+```
+
+## 3. Publish the manifest
+
+In the [update](https://github.com/comoror/update) repo, edit `dsh-lights/version.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.2.0/dsh-lights.exe",
+  "sha256": "<sha256 of the uploaded exe>",
+  "notes": "one line shown in the update dialog",
+  "min_version": "0.0.0"
+}
+```
+
+```powershell
+(Get-FileHash .\dsh-lights.exe -Algorithm SHA256).Hash.ToLower()
+```
+
+Commit it. Cloudflare serves that repo as a static site; a push redeploys it and the change is live within a few minutes.
+
+## 4. Verify
+
+```powershell
+curl https://update.0310298.com/dsh-lights/version.json
+```
+
+Then start an older build and confirm the strip reports `检查更新（v0.2.0 可用）` in its right-click menu. `GET http://127.0.0.1:17800/state` exposes the same verdict as `update: current=… latest=… behind=…` without touching the UI.
+
+## Why not just the GitHub API
+
+Unauthenticated GitHub API calls are capped at 60 per hour per IP, and everyone behind one NAT shares that budget. A tiny static JSON file has no such limit, can be cached at the edge, and carries the checksum and release notes the dialog needs.
