@@ -6,13 +6,22 @@ namespace DshLights;
 public partial class App : Application
 {
     private Mutex? _instanceLock;
+    private bool _ownsLock;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         // One strip per desktop: a second instance would fight for port 17800
-        // and silently serve nothing.
-        _instanceLock = new Mutex(true, @"Local\DshLights.SingleInstance", out var isFirst);
-        if (!isFirst)
+        // and silently serve nothing. After a self-update the predecessor is
+        // still alive for a moment, so that case waits instead of exiting.
+        var afterUpdate = Environment.GetCommandLineArgs()
+            .Any(argument => argument.Equals("--after-update", StringComparison.OrdinalIgnoreCase));
+
+        _instanceLock = new Mutex(false, @"Local\DshLights.SingleInstance");
+        _ownsLock = afterUpdate
+            ? _instanceLock.WaitOne(TimeSpan.FromSeconds(12))
+            : _instanceLock.WaitOne(0);
+
+        if (!_ownsLock)
         {
             // Drop the StartupUri first, otherwise WPF still builds the window
             // before the shutdown request lands.
@@ -26,6 +35,10 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        if (_ownsLock)
+        {
+            try { _instanceLock?.ReleaseMutex(); } catch { /* already gone */ }
+        }
         _instanceLock?.Dispose();
         base.OnExit(e);
     }

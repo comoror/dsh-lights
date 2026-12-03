@@ -124,7 +124,21 @@ public partial class MainWindow : Window
         Loaded += async (_, _) =>
         {
             Place();
+
+            if (Environment.GetCommandLineArgs().Any(a => a.Equals("--update", StringComparison.OrdinalIgnoreCase)))
+            {
+                await Task.Delay(500);
+                await SilentUpdateAsync();
+                return;
+            }
+
             if (!_updateCheckEnabled) return;
+            if (LoadLastAutomaticCheck() == DateTime.Today)
+            {
+                LogFocus("update: already checked today");
+                return;
+            }
+
             await Task.Delay(3000);
             await CheckForUpdatesAsync(manual: false);
         };
@@ -301,7 +315,7 @@ public partial class MainWindow : Window
         "https://api.github.com/repos/comoror/dsh-lights/releases/latest";
     private const string ReleasesPage = "https://github.com/comoror/dsh-lights/releases";
 
-    private sealed record UpdateInfo(string Version, string? DownloadUrl, string? Notes);
+    private sealed record UpdateInfo(string Version, string? DownloadUrl, string? Notes, string? Sha256);
 
     private static readonly HttpClient Http = CreateHttp();
 
@@ -369,6 +383,7 @@ public partial class MainWindow : Window
         _releaseUrl = info.DownloadUrl ?? ReleasesPage;
         _updateSummary = $"current={CurrentVersion} latest={info.Version} behind={behind}";
         LogFocus($"update {_updateSummary}");
+        if (!manual) SaveLastAutomaticCheck();
 
         if (_checkItem is not null)
         {
@@ -377,24 +392,239 @@ public partial class MainWindow : Window
 
         if (!behind)
         {
+            _pendingUpdate = null;
             if (manual) MessageBox.Show($"已是最新版本 v{CurrentVersion}。", "DSH Lights");
             return;
         }
 
+        _pendingUpdate = info;
         var body = $"发现新版本 {info.Version}（当前 v{CurrentVersion}）。";
         if (!string.IsNullOrWhiteSpace(info.Notes)) body += $"\n\n{info.Notes.Trim()}";
 
-        if (manual)
+        // Offer once per version per run: a strip that nags on every launch is
+        // worse than one that stays quiet and keeps the news in the menu.
+        if (!manual && _offeredVersion == info.Version) return;
+        _offeredVersion = info.Version;
+
+        // Only an .exe asset may be fetched automatically: the GitHub fallback
+        // hands back a release *page*, and saving that would produce a broken file.
+        var canDownload = !string.IsNullOrWhiteSpace(info.DownloadUrl)
+            && info.DownloadUrl.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+        var prompt = canDownload
+            ? $"{body}\n\n现在下载到「下载」文件夹？下载完成后灯条会退出并启动新版本。"
+            : $"{body}\n\n这个版本没有直接下载地址，打开发布页？";
+
+        var answer = MessageBox.Show(prompt, "DSH Lights",
+            MessageBoxButton.YesNo, MessageBoxImage.Information);
+        if (answer != MessageBoxResult.Yes) return;
+
+        if (canDownload) await DownloadAndLaunchAsync(info, silent: false);
+        else OpenReleasePage();
+    }
+
+    /// <summary>
+    /// Saves the new build into the downloads folder and hands over to it.
+    /// Nothing is overwritten: every build keeps its version in the file name,
+    /// so a bad update can never destroy the copy that is currently running.
+    /// </summary>
+    private async Task DownloadAndLaunchAsync(UpdateInfo info, bool silent)
+    {
+        if (string.IsNullOrWhiteSpace(info.DownloadUrl)) return;
+
+        var folder = UpdateFolder();
+        var target = System.IO.Path.Combine(folder, $"dsh-lights-{info.Version}.exe");
+        var partial = target + ".part";
+
+        // A previous run may already have fetched this build; re-downloading it
+        // every day would be pointless.
+        if (System.IO.File.Exists(target) && HashMatches(target, info.Sha256))
         {
-            var answer = MessageBox.Show($"{body}\n\n现在打开下载页？", "DSH Lights",
-                MessageBoxButton.YesNo, MessageBoxImage.Information);
-            if (answer == MessageBoxResult.Yes) OpenReleasePage();
+            LogFocus($"update already downloaded {target}, launching");
+            LaunchBuild(target, folder, silent);
+            return;
         }
-        else if (!_updateNotified)
+
+        if (_checkItem is not null) _checkItem.Header = "正在下载更新…";
+        LogFocus($"update download start {info.Version} -> {target}");
+
+        try
         {
-            _updateNotified = true;
-            _ = Dispatcher.BeginInvoke(new Action(() =>
-                MessageBox.Show($"{body}\n\n右键菜单「检查更新」里可以打开下载页。", "DSH Lights")));
+            using var response = await Http.GetAsync(info.DownloadUrl);
+            response.EnsureSuccessStatusCode();
+            await using (var file = System.IO.File.Create(partial))
+            {
+                await response.Content.CopyToAsync(file);
+            }
+
+            if (!string.IsNullOrWhiteSpace(info.Sha256))
+            {
+                var actual = await Task.Run(() => Convert.ToHexString(
+                    System.Security.Cryptography.SHA256.HashData(
+                        System.IO.File.ReadAllBytes(partial))).ToLowerInvariant());
+                if (!string.Equals(actual, info.Sha256.Trim().ToLowerInvariant(), StringComparison.Ordinal))
+                {
+                    System.IO.File.Delete(partial);
+                    throw new InvalidOperationException("下载文件的 SHA-256 与清单不符。");
+                }
+            }
+
+            System.IO.File.Move(partial, target, overwrite: true);
+        }
+        catch (Exception error)
+        {
+            LogFocus($"update download failed: {error.GetType().Name} {error.Message}");
+            if (_checkItem is not null) _checkItem.Header = "检查更新";
+            try { if (System.IO.File.Exists(partial)) System.IO.File.Delete(partial); } catch { /* best effort */ }
+            if (silent) { Application.Current.Shutdown(1); return; }
+            MessageBox.Show($"下载更新失败：{error.Message}\n\n可以到发布页手动下载。", "DSH Lights");
+            return;
+        }
+
+        LogFocus($"update saved {target}, launching it");
+        LaunchBuild(target, folder, silent);
+    }
+
+    /// <summary>Hands over to the freshly downloaded build and steps aside.</summary>
+    private void LaunchBuild(string target, string folder, bool silent)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(target)
+            {
+                UseShellExecute = true,
+                Arguments = "--after-update",
+                WorkingDirectory = folder,
+            });
+        }
+        catch (Exception error)
+        {
+            LogFocus($"update launch failed: {error.GetType().Name}");
+            if (!silent)
+            {
+                MessageBox.Show($"新版本已下载到：\n{target}\n\n但自动启动失败，请手动运行。", "DSH Lights");
+            }
+            return;
+        }
+
+        Application.Current.Shutdown();
+    }
+
+    private static bool HashMatches(string path, string? expected)
+    {
+        if (string.IsNullOrWhiteSpace(expected)) return true;
+        try
+        {
+            var actual = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(System.IO.File.ReadAllBytes(path)))
+                .ToLowerInvariant();
+            return string.Equals(actual, expected.Trim().ToLowerInvariant(), StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The user's Downloads folder, falling back to the profile root.</summary>
+    private static string DownloadsFolder()
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var downloads = System.IO.Path.Combine(profile, "Downloads");
+        return System.IO.Directory.Exists(downloads) ? downloads : profile;
+    }
+
+    /// <summary>
+    /// First folder this process may actually write to: Downloads, then the
+    /// program's own folder, then temp. Locked-down machines exist.
+    /// </summary>
+    private static string UpdateFolder()
+    {
+        string?[] candidates =
+        [
+            DownloadsFolder(),
+            System.IO.Path.GetDirectoryName(Environment.ProcessPath ?? string.Empty),
+            System.IO.Path.GetTempPath(),
+        ];
+
+        foreach (var candidate in candidates)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            try
+            {
+                var probe = System.IO.Path.Combine(candidate, "dsh-lights-write-probe.tmp");
+                System.IO.File.WriteAllText(probe, "probe");
+                System.IO.File.Delete(probe);
+                return candidate;
+            }
+            catch
+            {
+                // Try the next one.
+            }
+        }
+
+        return DownloadsFolder();
+    }
+
+    /// <summary>
+    /// Unattended update, used by <c>--update</c>: check, install, restart, exit.
+    /// No dialogs, because a headless caller cannot answer them.
+    /// </summary>
+    private async Task SilentUpdateAsync()
+    {
+        var info = await FetchUpdateInfoAsync();
+        if (info is null)
+        {
+            LogFocus("silent update: check failed");
+            Application.Current.Shutdown(1);
+            return;
+        }
+
+        if (CompareVersions(info.Version, CurrentVersion) <= 0)
+        {
+            LogFocus($"silent update: already at {CurrentVersion}");
+            Application.Current.Shutdown(0);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(info.DownloadUrl) || string.IsNullOrWhiteSpace(info.Sha256))
+        {
+            LogFocus($"silent update: {info.Version} has no checksum, refusing");
+            Application.Current.Shutdown(1);
+            return;
+        }
+
+        LogFocus($"silent update: {CurrentVersion} -> {info.Version}");
+        await DownloadAndLaunchAsync(info, silent: true);
+    }
+
+    private static string LastCheckFile => System.IO.Path.Combine(StateDir, "last-check.txt");
+
+    /// <summary>Date of the last successful automatic check, or MinValue.</summary>
+    private static DateTime LoadLastAutomaticCheck()
+    {
+        try
+        {
+            return System.IO.File.Exists(LastCheckFile)
+                && DateTime.TryParse(System.IO.File.ReadAllText(LastCheckFile).Trim(), out var date)
+                ? date.Date
+                : DateTime.MinValue;
+        }
+        catch
+        {
+            return DateTime.MinValue;
+        }
+    }
+
+    private static void SaveLastAutomaticCheck()
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(StateDir);
+            System.IO.File.WriteAllText(LastCheckFile, DateTime.Now.ToString("yyyy-MM-dd"));
+        }
+        catch
+        {
+            // Unwritable profile: the worst case is one extra request per launch.
         }
     }
 
@@ -413,7 +643,8 @@ public partial class MainWindow : Window
                     return new UpdateInfo(
                         version!,
                         root.TryGetProperty("download_url", out var d) ? d.GetString() : null,
-                        root.TryGetProperty("notes", out var n) ? n.GetString() : null);
+                        root.TryGetProperty("notes", out var n) ? n.GetString() : null,
+                        root.TryGetProperty("sha256", out var s) ? s.GetString() : null);
                 }
             }
         }
@@ -434,7 +665,8 @@ public partial class MainWindow : Window
             return new UpdateInfo(
                 tag!,
                 root.TryGetProperty("html_url", out var u) ? u.GetString() : null,
-                root.TryGetProperty("body", out var b) ? b.GetString() : null);
+                root.TryGetProperty("body", out var b) ? b.GetString() : null,
+                null); // the release API exposes no checksum: download stays manual
         }
         catch (Exception error)
         {
@@ -443,7 +675,8 @@ public partial class MainWindow : Window
         }
     }
 
-    private bool _updateNotified;
+    private UpdateInfo? _pendingUpdate;
+    private string? _offeredVersion;
 
     private void OpenReleasePage()
     {
@@ -583,7 +816,17 @@ public partial class MainWindow : Window
         menu.Items.Add(checkAuto);
 
         _checkItem = new MenuItem { Header = "检查更新" };
-        _checkItem.Click += async (_, _) => await CheckForUpdatesAsync(manual: true);
+        _checkItem.Click += async (_, _) =>
+        {
+            // A pending update turns the item into the install action, so the
+            // user does not have to wait through another network round trip.
+            if (_pendingUpdate is not null)
+            {
+                await DownloadAndLaunchAsync(_pendingUpdate, silent: false);
+                return;
+            }
+            await CheckForUpdatesAsync(manual: true);
+        };
         menu.Items.Add(_checkItem);
 
         menu.Items.Add(new Separator());
@@ -1348,6 +1591,44 @@ public partial class MainWindow : Window
             // "did the click land on a light".
             FocusDsh();
             return "{\"ok\":true}";
+        }
+
+        if (method == "GET" && path == "/selftest")
+        {
+            // Diagnostics hook: which locations may this process actually write?
+            var exeFolder = System.IO.Path.GetDirectoryName(Environment.ProcessPath ?? "") ?? ".";
+            var candidates = new (string Label, string Directory)[]
+            {
+                ("state", StateDir),
+                ("downloads", DownloadsFolder()),
+                ("temp", System.IO.Path.GetTempPath()),
+                ("profile", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
+                ("public", System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDocuments), "..")),
+                ("exe-folder", exeFolder),
+            };
+
+            var results = new List<object>();
+            foreach (var (label, directory) in candidates)
+            {
+                var probe = System.IO.Path.Combine(directory, $"dsh-lights-probe-{Environment.ProcessId}.txt");
+                try
+                {
+                    System.IO.File.WriteAllText(probe, "probe");
+                    System.IO.File.Delete(probe);
+                    results.Add(new { label, directory, ok = true, error = "" });
+                }
+                catch (Exception error)
+                {
+                    results.Add(new { label, directory, ok = false, error = $"{error.GetType().Name}: {error.Message}" });
+                }
+            }
+
+            return JsonSerializer.Serialize(new
+            {
+                user = Environment.UserName,
+                processPath = Environment.ProcessPath,
+                results,
+            });
         }
 
         if (method == "GET" && path == "/update")

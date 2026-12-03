@@ -26,9 +26,13 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 # app\bin\Release\net9.0-windows\win-x64\publish\dsh-lights.exe
 ```
 
+Upload the asset **with the version in its name**, so a client never overwrites a build it might still be running:
+
 ```powershell
-gh release create v0.2.0 .\app\bin\Release\net9.0-windows\win-x64\publish\dsh-lights.exe `
-  --title 'v0.2.0' --notes 'what changed'
+$v = '0.2.0'
+Copy-Item .\app\bin\Release\net9.0-windows\win-x64\publish\dsh-lights.exe ".\$v\dsh-lights-$v.exe"
+gh release create "v$v" ".\$v\dsh-lights-$v.exe#dsh-lights-$v.exe" `
+  --title "v$v" --notes 'what changed'
 ```
 
 ## 3. Publish the manifest
@@ -38,7 +42,7 @@ In the [update](https://github.com/comoror/update) repo, edit `dsh-lights/versio
 ```json
 {
   "version": "0.2.0",
-  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.2.0/dsh-lights.exe",
+  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.2.0/dsh-lights-0.2.0.exe",
   "sha256": "<sha256 of the uploaded exe>",
   "notes": "one line shown in the update dialog",
   "min_version": "0.0.0"
@@ -46,10 +50,12 @@ In the [update](https://github.com/comoror/update) repo, edit `dsh-lights/versio
 ```
 
 ```powershell
-(Get-FileHash .\dsh-lights.exe -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\dsh-lights-0.2.0.exe -Algorithm SHA256).Hash.ToLower()
 ```
 
 Commit it. Cloudflare serves that repo as a static site; a push redeploys it and the change is live within a few minutes.
+
+`download_url` must end in `.exe`: the app refuses to auto-download anything else, because the GitHub API fallback hands back a release *page* URL.
 
 ## 4. Verify
 

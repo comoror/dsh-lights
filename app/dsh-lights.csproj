@@ -8,7 +8,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>dsh-lights</AssemblyName>
     <RootNamespace>DshLights</RootNamespace>
-    <Version>0.1.0</Version>
+    <Version>0.1.7</Version>
+    <!-- Without these the exe carries "dsh-lights" as company and description,
+         which is what Explorer's Properties tab shows. -->
+    <AssemblyTitle>DSH Lights</AssemblyTitle>
+    <Product>DSH Lights</Product>
+    <Company>comoror</Company>
+    <Description>Always-on-top status strip for DeepSeek Harness sessions</Description>
+    <Copyright>MIT License, Copyright (c) 2026 comoror</Copyright>
+    <RepositoryUrl>https://github.com/comoror/dsh-lights</RepositoryUrl>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>

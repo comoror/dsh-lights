@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0",
-  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.1.0/dsh-lights.exe",
-  "sha256": "381fdaf6265b601974276496a581b45caa0033c5d52037743eb0bfd3c5d57b34",
-  "notes": "首个可用版本：灯态、点击切会话、拖拽记忆、右键菜单、提示音（默认关）、自动更新检查",
+  "version": "0.1.7",
+  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.1.7/dsh-lights-0.1.7.exe",
+  "sha256": "83b3e6d81286f47b38d190b5fb300b3563acd7fbdb0ed5a2d2bbdebc676f8d33",
+  "notes": "已下载过的版本直接启动，不重复下载",
   "min_version": "0.0.0"
 }

@@ -92,9 +92,11 @@ The strip is a dumb renderer over a tiny local HTTP surface:
 
 ## Updates
 
-The strip checks `https://update.0310298.com/dsh-lights/version.json` — a static manifest on the author's update site — about three seconds after launch, once per run, and on demand from the right-click menu. When a newer version exists, the menu item reads `检查更新（vX.Y.Z 可用）` and the dialog offers to open the download page. Nothing is downloaded or replaced automatically.
+Once a day the strip reads a small static manifest, `https://update.0310298.com/dsh-lights/version.json`, and compares its `version` against the running build. If a newer one exists it asks, downloads the build into your Downloads folder as `dsh-lights-<version>.exe`, verifies the SHA-256 from the manifest, then exits and starts the new copy.
 
-The manifest is tried first because unauthenticated GitHub API calls are capped at 60/hour per IP and everyone behind a NAT shares that budget; the GitHub release API is only a fallback. `GET http://127.0.0.1:17800/state` reports the verdict as `update: current=… latest=… behind=…`.
+Nothing is overwritten: every build keeps its version in the file name, so a bad download can never damage the copy that is running, and rolling back is just starting the older file. If the SHA-256 does not match, the file is deleted and nothing starts.
+
+The check runs at most once per day (a manual check from the menu is always allowed) and falls back to the GitHub release API only if the manifest is unreachable. Unauthenticated GitHub API calls are capped at 60/hour per IP, shared by everyone behind the same NAT — that is why the manifest exists. `GET http://127.0.0.1:17800/state` reports the verdict as `update: current=… latest=… behind=…`.
 
 Release procedure: [docs/releasing.md](docs/releasing.md).
 
