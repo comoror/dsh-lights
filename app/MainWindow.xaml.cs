@@ -50,12 +50,15 @@ public partial class MainWindow : Window
         public string Title = "";
         public string State = "idle";
         public long Since;
+        /// <summary>Arrival order, so a lane never moves once it is on screen.</summary>
+        public long FirstSeen;
     }
 
     private readonly Dictionary<string, SessionInfo> _sessions = new();
     private readonly Dictionary<string, string> _acked = new();
     private readonly Dictionary<string, string> _lastStates = new();
     private readonly Dictionary<string, SolidColorBrush> _brushes = new();
+    private long _nextSeen;
     private bool _soundEnabled;
     private DateTime _lastSoundAt = DateTime.MinValue;
     private bool _updateCheckEnabled;
@@ -922,15 +925,6 @@ public partial class MainWindow : Window
         _ => "#FF6B7280",
     };
 
-    private static int StateRank(string state) => state switch
-    {
-        "waiting" => 0,
-        "running" => 1,
-        "error" => 2,
-        "done" => 3,
-        _ => 4,
-    };
-
     private static string Key(SessionInfo session) => $"{session.State}:{session.Since}";
 
     private bool IsAcked(SessionInfo session) =>
@@ -991,16 +985,20 @@ public partial class MainWindow : Window
     private string Truncate(string text) =>
         text.Length > TitleChars ? text[..(TitleChars - 1)] + "…" : text;
 
+    /// <summary>Sessions in display order: hand-made position first, then arrival order.</summary>
+    private List<SessionInfo> OrderedSessions() => _sessions.Values
+        .Where(session => !(IsAcked(session) && IsAckExpired(session)))
+        // Arrival order only: a lane that flips running -> done must stay put,
+        // otherwise the row under the pointer changes while you aim at it.
+        .OrderBy(session => IsAcked(session) ? 1 : 0)
+        .ThenBy(session => session.FirstSeen)
+        .ToList();
+
     private void Rebuild()
     {
         Lights.Children.Clear();
 
-        var ordered = _sessions.Values
-            .Where(session => !(IsAcked(session) && IsAckExpired(session)))
-            .OrderBy(session => IsAcked(session) ? 1 : 0)
-            .ThenBy(session => StateRank(session.State))
-            .ThenBy(session => session.Since)
-            .ToList();
+        var ordered = OrderedSessions();
 
         var shown = 0;
         foreach (var session in ordered)
@@ -1072,9 +1070,9 @@ public partial class MainWindow : Window
         }
 
         Hint.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Brand.Text = _lastPush != DateTime.MinValue && (DateTime.UtcNow - _lastPush).TotalSeconds < 6
-            ? "DSH"
-            : "DSH ·";
+        // The brand must never change width on its own: a heartbeat-driven dot
+        // made the whole capsule pulse every few seconds.
+        Brand.Text = "DSH";
 
         ApplyOpacity();
         Place();
@@ -1490,12 +1488,18 @@ public partial class MainWindow : Window
                         var id = item.TryGetProperty("id", out var idElement) ? idElement.GetString() ?? "" : "";
                         if (id.Length == 0) continue;
                         seen.Add(id);
+                        // Keep the original arrival order: re-sorting by state
+                        // made lanes jump around every time one changed state.
+                        var firstSeen = _sessions.TryGetValue(id, out var known)
+                            ? known.FirstSeen
+                            : ++_nextSeen;
                         _sessions[id] = new SessionInfo
                         {
                             Id = id,
                             Title = item.TryGetProperty("title", out var titleElement) ? titleElement.GetString() ?? "" : "",
                             State = item.TryGetProperty("state", out var stateElement) ? stateElement.GetString() ?? "idle" : "idle",
                             Since = item.TryGetProperty("since", out var sinceElement) && sinceElement.TryGetInt64(out var since) ? since : 0,
+                            FirstSeen = firstSeen,
                         };
                     }
                     foreach (var id in _sessions.Keys.Where(k => !seen.Contains(k)).ToList())
@@ -1658,6 +1662,7 @@ public partial class MainWindow : Window
                 version = CurrentVersion,
                 update = _updateSummary,
                 connected = _lastPush != DateTime.MinValue && (DateTime.UtcNow - _lastPush).TotalSeconds < 6,
+                order = OrderedSessions().Select(session => session.Id).ToList(),
                 sessions,
             };
             return JsonSerializer.Serialize(payload);
