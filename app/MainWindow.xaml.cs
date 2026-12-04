@@ -127,6 +127,10 @@ public partial class MainWindow : Window
         Loaded += async (_, _) =>
         {
             Place();
+            // Render once up front: with no Host ever connected no snapshot
+            // arrives, so this is the only chance to say "no data" instead of
+            // leaving whatever placeholder the XAML carries.
+            Rebuild();
 
             if (Environment.GetCommandLineArgs().Any(a => a.Equals("--update", StringComparison.OrdinalIgnoreCase)))
             {
@@ -1069,6 +1073,11 @@ public partial class MainWindow : Window
             }
         }
 
+        // "idle" is a Session state, so it may only appear once the Host has
+        // spoken. With no snapshot ever received the honest label is "no data".
+        var everConnected = _lastPush != DateTime.MinValue;
+        Hint.Text = everConnected ? Strings.Idle : Strings.NoHost;
+        Hint.ToolTip = everConnected ? null : Strings.NoHostTip;
         Hint.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
         // The brand must never change width on its own: a heartbeat-driven dot
         // made the whole capsule pulse every few seconds.

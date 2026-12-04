@@ -45,6 +45,8 @@ plugin_manager action=install_bundle target=<plugin/ 的绝对路径>
 
 **2. 灯条。** 从 Releases 下载 `dsh-lights.exe`（或按下面的方法自行编译），然后运行。它只监听 `127.0.0.1:17800`，不向外发送任何数据。
 
+**两步缺一不可**：exe 只会画，插件才知道在跑什么。单独运行 exe 时它会显示 `未连接 DSH · 还没装插件？`，而不是假装空闲。
+
 ## 使用
 
 | 操作 | 效果 |

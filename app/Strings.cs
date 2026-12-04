@@ -36,6 +36,14 @@ internal static class Strings
     public static string MenuCheckAvailable(string version) =>
         T($"检查更新（{version} 可用）", $"Check for updates ({version} available)");
 
+    // Empty state: "idle" only makes sense once the Host has spoken. Before
+    // that the strip has no data at all, and saying "idle" implies it does.
+    public static string Idle => T("空闲", "idle");
+    public static string NoHost => T("未连接 DSH · 还没装插件？", "no DSH yet — plugin installed?");
+    public static string NoHostTip => T(
+        "灯条本身不读会话，需要先安装仓库里的 plugin/ 目录。详见 README 的「安装」。",
+        "The strip cannot see Sessions by itself. Install the plugin/ directory from this repository first — see Install in the README.");
+
     // Update flow
     public static string CheckFailed => T(
         "检查更新失败：网络不可用或没有发布版本。",

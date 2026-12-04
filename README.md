@@ -45,6 +45,8 @@ Without that tool, open DSH → **Plugins** → **Add plugin** and point it at t
 
 **2. The strip.** Download `dsh-lights.exe` from Releases, or build it yourself (below), then run it. It listens on `127.0.0.1:17800` only; nothing leaves the machine.
 
+Both steps are needed: the executable knows how to draw, the plugin knows what is running. Run the exe on its own and it says `no DSH yet — plugin installed?` rather than pretending to be idle.
+
 ## Using it
 
 | Action | Effect |
