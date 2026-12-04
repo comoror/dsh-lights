@@ -1692,6 +1692,16 @@ public partial class MainWindow : Window
             return "{\"ok\":true}";
         }
 
+        // The plugin uses this to replace a running build: asking beats killing,
+        // because the strip saves its position on the way out.
+        if (method == "POST" && path == "/quit")
+        {
+            LogFocus("quit requested over HTTP");
+            SavePosition();
+            _ = Dispatcher.BeginInvoke(new Action(() => Application.Current.Shutdown()));
+            return "{\"ok\":true}";
+        }
+
         if (method == "GET" && path == "/state")
         {
             var sessions = _sessions.Values.Select(session => new
@@ -1710,6 +1720,8 @@ public partial class MainWindow : Window
                 clicks = _clicks,
                 focusTrace = _focusTrace,
                 version = CurrentVersion,
+                // The plugin needs the pid to reap a build that will not quit.
+                pid = Environment.ProcessId,
                 update = _updateSummary,
                 connected = _lastPush != DateTime.MinValue && (DateTime.UtcNow - _lastPush).TotalSeconds < 6,
                 order = OrderedSessions().Select(session => session.Id).ToList(),

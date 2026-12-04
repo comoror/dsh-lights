@@ -1,7 +1,7 @@
 {
-  "version": "0.3.1",
-  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.3.1/dsh-lights-0.3.1.exe",
-  "sha256": "c9df8315c244f1a4508eb782cff17397cbe52420b81c56a320d02ff86f19d32e",
-  "notes": "修复 DSH 主窗口被钉成置顶的问题",
+  "version": "0.3.2",
+  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.3.2/dsh-lights-0.3.2.exe",
+  "sha256": "ef1a4a8e59eade62ee65c013959597fcc772629a22ec45d4435b2f20fc40f4ed",
+  "notes": "托管模式下的灯条也会自动更新到新版",
   "min_version": "0.0.0"
 }

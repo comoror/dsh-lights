@@ -197,17 +197,16 @@ function snapshot() {
 // --------------------------------------------------------------- the strip
 
 const note = (message) => {
-  // One line, no stack: the DSH log is where a user looks when the strip is
-  // missing, and it should say why instead of staying silent.
+  // The DSH log is not always reachable, and "the strip did not update" is
+  // exactly the kind of thing a user needs to read afterwards, so this also
+  // lands next to the strip it is talking about.
+  const line = `${new Date().toISOString()} ${message}`
   console.log(`[dsh-lights] ${message}`)
-}
-
-async function stripAlive() {
   try {
-    const response = await fetch(`${ENDPOINT}/state`, { signal: AbortSignal.timeout(1200) })
-    return response.ok
+    fs.mkdirSync(STRIP_DIR, { recursive: true })
+    fs.appendFileSync(path.join(STRIP_DIR, 'plugin.log'), `${line}\n`)
   } catch {
-    return false
+    // Best effort only.
   }
 }
 
@@ -229,7 +228,7 @@ function installedVersion() {
   }
 }
 
-async function downloadStrip(manifest) {
+async function downloadStrip(manifest, destination = STRIP_EXE) {
   const response = await fetch(manifest.download_url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT) })
   if (!response.ok) throw new Error(`download ${response.status}`)
   const bytes = Buffer.from(await response.arrayBuffer())
@@ -242,33 +241,142 @@ async function downloadStrip(manifest) {
   }
 
   fs.mkdirSync(STRIP_DIR, { recursive: true })
-  const partial = `${STRIP_EXE}.part`
+  const partial = `${destination}.part`
   fs.writeFileSync(partial, bytes)
-  fs.renameSync(partial, STRIP_EXE)
-  fs.writeFileSync(STRIP_VERSION_FILE, String(manifest.version ?? ''), 'utf8')
+  try {
+    fs.renameSync(partial, destination)
+  } catch (error) {
+    // Overwriting the image of a running process is refused by Windows; keep
+    // the bytes and let the caller swap them in once it has stopped.
+    if (destination !== STRIP_EXE || !error?.code?.includes('EPERM')) throw error
+    fs.rmSync(destination, { force: true })
+    fs.renameSync(partial, destination)
+  }
   return bytes.length
 }
 
+/** `/state` of a running strip, or null when nothing answers. */
+async function runningStrip() {
+  try {
+    const response = await fetch(`${ENDPOINT}/state`, { signal: AbortSignal.timeout(1200) })
+    if (!response.ok) return null
+    const state = await response.json()
+    return { version: String(state?.version ?? ''), pid: Number(state?.pid ?? 0) }
+  } catch {
+    return null
+  }
+}
+
+/** Numeric comparison of dotted versions; suffixes are ignored. */
+function isNewer(candidate, reference) {
+  const parse = (value) => String(value).trim().replace(/^v/i, '').split('-')[0]
+    .split('.').map((part) => Number.parseInt(part, 10) || 0)
+  const left = parse(candidate)
+  const right = parse(reference)
+  for (let i = 0; i < Math.max(left.length, right.length); i += 1) {
+    const a = left[i] ?? 0
+    const b = right[i] ?? 0
+    if (a !== b) return a > b
+  }
+  return false
+}
+
+/** Stops the copy at STRIP_EXE when it is too old to offer /quit or its pid. */
+async function stopByImagePath() {
+  const escaped = STRIP_EXE.replace(/'/g, "''")
+  const script = [
+    "$p = Get-Process -Name dsh-lights -ErrorAction SilentlyContinue",
+    `$p | Where-Object { $_.Path -eq '${escaped}' } | Stop-Process -Force`,
+  ].join('; ')
+  // Absolute path: a spawn that cannot find "powershell" fails asynchronously,
+  // and a silent failure here leaves the old build running forever.
+  const shell = path.join(process.env.SystemRoot ?? 'C:\\Windows',
+    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  try {
+    const child = spawn(shell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+    child.on('error', (error) => note(`stop helper failed to start: ${error?.message ?? error}`))
+    // Starting PowerShell costs about a second, so poll rather than assume one
+    // fixed delay was enough.
+    for (let i = 0; i < 30; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      if ((await runningStrip()) === null) return true
+    }
+    note('stop helper ran but the strip is still answering')
+    return false
+  } catch (error) {
+    note(`stop helper threw: ${error?.message ?? error}`)
+    return false
+  }
+}
+
+/** Asks a running strip to exit, then makes sure it actually did. */
+async function stopStrip(running) {
+  try {
+    await fetch(`${ENDPOINT}/quit`, { method: 'POST', signal: AbortSignal.timeout(2000) })
+  } catch {
+    // Builds before 0.3.2 have no /quit; the fallbacks below cover them.
+  }
+  for (let i = 0; i < 20; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    if ((await runningStrip()) === null) return true
+  }
+
+  if (running.pid > 0) {
+    try {
+      spawn('taskkill', ['/PID', String(running.pid), '/F'], { stdio: 'ignore' }).unref()
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      if ((await runningStrip()) === null) return true
+    } catch {
+      // Fall through to the path-based kill.
+    }
+  }
+
+  if (await stopByImagePath()) return true
+  note('the running strip would not exit; leaving it alone')
+  return false
+}
+
 /**
- * Makes sure the strip is running, downloading it first when this machine has
- * never seen it. Failures are reported once and never thrown into the agent
- * run: a missing status strip must not break a conversation.
+ * Makes sure the strip is running at the version the manifest names. It both
+ * installs a missing strip and replaces a running older one: a build started by
+ * an earlier session would otherwise stay forever, because a managed strip
+ * never updates itself and this check used to skip whenever anything answered.
+ *
+ * Failures are reported once and never thrown into the agent run: a missing
+ * status strip must not break a conversation.
  */
 async function ensureStrip() {
   if (process.platform !== 'win32') {
     note('the strip is Windows-only; tracking Sessions without it')
     return
   }
-  if (await stripAlive()) return
 
   try {
     const manifest = await fetchManifest()
-    const current = installedVersion()
-    if (!fs.existsSync(STRIP_EXE) || current !== String(manifest.version ?? '')) {
-      const size = await downloadStrip(manifest)
-      note(`downloaded strip ${manifest.version} (${size} bytes) to ${STRIP_DIR}`)
+    const remote = String(manifest.version ?? '')
+    const running = await runningStrip()
+
+    if (running && !isNewer(remote, running.version)) return
+
+    if (!fs.existsSync(STRIP_EXE) || installedVersion() !== remote) {
+      const staged = running ? `${STRIP_EXE}.new` : STRIP_EXE
+      const size = await downloadStrip(manifest, staged)
+      note(`downloaded strip ${remote} (${size} bytes) to ${STRIP_DIR}`)
     }
 
+    if (running) {
+      if (!(await stopStrip(running))) return
+      if (fs.existsSync(`${STRIP_EXE}.new`)) {
+        fs.rmSync(STRIP_EXE, { force: true })
+        fs.renameSync(`${STRIP_EXE}.new`, STRIP_EXE)
+      }
+      note(`replaced strip ${running.version} with ${remote}`)
+    }
+
+    fs.writeFileSync(STRIP_VERSION_FILE, remote, 'utf8')
     const child = spawn(STRIP_EXE, ['--managed'], {
       detached: true,
       stdio: 'ignore',
@@ -276,7 +384,7 @@ async function ensureStrip() {
       cwd: STRIP_DIR,
     })
     child.unref()
-    note(`started strip ${manifest.version} (pid ${child.pid})`)
+    note(`started strip ${remote} (pid ${child.pid})`)
   } catch (error) {
     note(`could not start the strip: ${error?.message ?? error}`)
   }

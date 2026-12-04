@@ -1,6 +1,6 @@
 {
   "name": "dsh-lights-bridge",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "type": "module",
   "description": "Session status bridge for DSH Lights: folds Session events into one state per Session and pushes them to an always-on-top status strip on Windows.",
   "keywords": [
