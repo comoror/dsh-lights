@@ -2,6 +2,8 @@
 
 [English](README.md) · **中文**
 
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/comoror/dsh-lights)
+
 一条置顶的状态灯条，给 [DeepSeek Harness](https://github.com/deepseek-ai/dsh) 用：**一个会话一盏灯**，不用打开窗口就能看到谁在跑、谁在等你、什么刚刚结束。
 
 ![DSH Lights](docs/cover.png)
@@ -40,6 +42,8 @@
 ```powershell
 dsh plugin --profile desktop add dsh-lights-bridge
 ```
+
+`--profile` 要选你实际在用的那个：**DSH 桌面版用 `desktop`，`npx dsh web` 用 `web`**。装错 profile 时插件不会加载，灯条会显示「未连接 DSH」。
 
 已发布到 npm：[`dsh-lights-bridge`](https://www.npmjs.com/package/dsh-lights-bridge)。不想用 npm registry 时，也可以直接从仓库安装：
 

@@ -2,6 +2,8 @@
 
 **English** · [中文](README.zh.md)
 
+[![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/comoror/dsh-lights)
+
 An always-on-top status strip for [DeepSeek Harness](https://github.com/deepseek-ai/dsh): one light per Session, so you can see who is running, who is waiting for you, and what just finished — without opening the app window.
 
 ![DSH Lights](docs/cover.png)
@@ -40,6 +42,8 @@ A conversation that was created and never used gets no light for long: the plugi
 ```powershell
 dsh plugin --profile desktop add dsh-lights-bridge
 ```
+
+Pick the profile you actually run: **`desktop` for the DSH desktop app, `web` for `npx dsh web`**. Installed into the wrong profile the plugin never loads, and the strip reports `no DSH yet`.
 
 Published to npm as [`dsh-lights-bridge`](https://www.npmjs.com/package/dsh-lights-bridge). Without the npm registry, install straight from this repository:
 
