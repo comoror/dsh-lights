@@ -10,7 +10,7 @@
 
 | 组件 | 职责 |
 |---|---|
-| `plugin/` | 一个 DSH bundle。监听会话与 Agent 事件，折叠成「每个会话一个状态」，把整份快照推给 `127.0.0.1:17800`。它的客户端半边负责响应「人点了第 X 个灯」，打开对应的会话。 |
+| 仓库根目录 | 一个 DSH bundle（`package.json`、`index.js`、`client.js`、`cordis.patch.yml`）。监听会话与 Agent 事件，折叠成「每个会话一个状态」，把整份快照推给 `127.0.0.1:17800`。它的客户端半边负责响应「人点了第 X 个灯」，打开对应的会话。 |
 | `app/` | Windows 上的 WPF 灯条。渲染快照、处理点击、记住你把它拖到哪。它不保存历史——重启后靠下一次推送重新同步。 |
 
 ## 灯的含义
@@ -35,13 +35,23 @@
 
 ## 安装
 
-**1. DSH 插件。** 在有 `plugin_manager` 的 DSH 会话里，安装 `plugin/` 目录：
+**1. DSH 插件。** 仓库本身就是插件包，两条路径任选：
+
+```powershell
+# 从 npm 安装（发布之后）
+dsh plugin --profile desktop add dsh-lights-bridge
+
+# 或者直接从仓库安装
+dsh plugin --profile desktop add github:comoror/dsh-lights
+```
+
+如果当前 DSH 会话里有 `plugin_manager`，也可以装本地检出：
 
 ```
-plugin_manager action=install_bundle target=<plugin/ 的绝对路径>
+plugin_manager action=install_bundle target=<本仓库的绝对路径>
 ```
 
-没有这个工具就打开 DSH → **插件** → **添加插件**，指向同一目录。改动即时生效，重启后保留。
+都没有，就打开 DSH → **插件** → **添加插件**，指向本仓库。改动即时生效，重启后保留。
 
 **2. 灯条。** 从 Releases 下载 `dsh-lights.exe`（或按下面的方法自行编译），然后运行。它只监听 `127.0.0.1:17800`，不向外发送任何数据。
 
@@ -91,7 +101,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 插件的会话规则不需要 Harness 就能测：测试用假的 Cordis 上下文驱动真实模块，然后读取它本应推送的快照。
 
 ```powershell
-node plugin/test/blank-session.test.mjs
+node test/blank-session.test.mjs
 ```
 
 `blank-session.test.mjs` 在「会留下幽灵灯」的那个版本上会失败——这正是保留它的理由。

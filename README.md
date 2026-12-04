@@ -10,7 +10,7 @@ Two pieces, deliberately separate:
 
 | Piece | What it does |
 |---|---|
-| `plugin/` | A DSH bundle. Watches Session and Agent events, folds them into one state per Session, and pushes whole snapshots to `127.0.0.1:17800`. Its client half answers "the human clicked light X" by opening that Session. |
+| the repository root | A DSH bundle (`package.json`, `index.js`, `client.js`, `cordis.patch.yml`). Watches Session and Agent events, folds them into one state per Session, and pushes whole snapshots to `127.0.0.1:17800`. Its client half answers "the human clicked light X" by opening that Session. |
 | `app/` | A WPF strip on Windows. Renders the snapshots, handles clicks, remembers where you put it. Keeps no history — a restarted strip resynchronises on the next push. |
 
 ## Lights
@@ -35,13 +35,23 @@ A conversation that was created and never used gets no light for long: the plugi
 
 ## Install
 
-**1. The DSH plugin.** From a DSH session with `plugin_manager` available, install the `plugin/` directory:
+**1. The DSH plugin.** The repository *is* the plugin package, so either install path works:
+
+```powershell
+# from npm (once published)
+dsh plugin --profile desktop add dsh-lights-bridge
+
+# or straight from this repository
+dsh plugin --profile desktop add github:comoror/dsh-lights
+```
+
+Inside a DSH session with `plugin_manager` available, install the checkout instead:
 
 ```
-plugin_manager action=install_bundle target=<absolute path to plugin/>
+plugin_manager action=install_bundle target=<absolute path to this repository>
 ```
 
-Without that tool, open DSH → **Plugins** → **Add plugin** and point it at the same directory. Changes apply live and survive restarts.
+Without those tools, open DSH → **Plugins** → **Add plugin** and point it at the repository. Changes apply live and survive restarts.
 
 **2. The strip.** Download `dsh-lights.exe` from Releases, or build it yourself (below), then run it. It listens on `127.0.0.1:17800` only; nothing leaves the machine.
 
@@ -89,7 +99,7 @@ Swap `--self-contained false` for `true` to ship a runtime-free ~150 MB build. C
 The plugin's Session rules are testable without a Harness: the test drives the real module through a fake Cordis context and reads the snapshots it would have pushed.
 
 ```powershell
-node plugin/test/blank-session.test.mjs
+node test/blank-session.test.mjs
 ```
 
 `blank-session.test.mjs` fails against the version that shipped a ghost light for a conversation nobody had prompted, which is the point of keeping it.

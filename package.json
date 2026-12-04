@@ -1,0 +1,43 @@
+{
+  "name": "dsh-lights-bridge",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Session status bridge for DSH Lights: folds Session events into one state per Session and pushes them to an always-on-top status strip on Windows.",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "status",
+    "windows"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/comoror/dsh-lights.git"
+  },
+  "homepage": "https://github.com/comoror/dsh-lights#readme",
+  "bugs": {
+    "url": "https://github.com/comoror/dsh-lights/issues"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node test/blank-session.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}
