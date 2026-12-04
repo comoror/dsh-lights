@@ -65,6 +65,28 @@ curl https://update.0310298.com/dsh-lights/version.json
 
 Then start an older build and confirm the strip reports `检查更新（v0.2.0 可用）` in its right-click menu. `GET http://127.0.0.1:17800/state` exposes the same verdict as `update: current=… latest=… behind=…` without touching the UI.
 
+## Checklist before committing
+
+A release has failed this list before, so it is written down rather than remembered.
+
+- **Open every image you generated.** Look at it, do not trust the script's exit code. A cover once shipped with its title cut off and its subtitle overlapping, because regenerating the icon reran a script whose copy of the drawing code was stale. If a script can write a file, only one script may own it.
+- **`docs/cover.png` is 1280×640**, the GitHub social preview size, and its text sits inside the canvas.
+- **The exe's version info matches the tag**: Explorer → Properties → Details, or
+  ```powershell
+  (Get-Item .\dsh-lights-0.2.0.exe).VersionInfo | Select-Object FileVersion, ProductVersion
+  ```
+- **The asset name carries the version** and the release page shows it.
+- **The manifest's `sha256` equals the uploaded asset's**:
+  ```powershell
+  (Get-FileHash .\dsh-lights-0.2.0.exe -Algorithm SHA256).Hash.ToLower()
+  gh release view v0.2.0 --json assets -q '.assets[0].digest'
+  ```
+- **`download_url` returns 200**, not a redirect to a page:
+  ```powershell
+  (Invoke-WebRequest <download_url> -Method Head).StatusCode
+  ```
+- **The working tree contains only what you meant**: `git status --short` before `git add -A`.
+
 ## Why not just the GitHub API
 
 Unauthenticated GitHub API calls are capped at 60 per hour per IP, and everyone behind one NAT shares that budget. A tiny static JSON file has no such limit, can be cached at the edge, and carries the checksum and release notes the dialog needs.
