@@ -65,10 +65,44 @@ curl https://update.0310298.com/dsh-lights/version.json
 
 Then start an older build and confirm the strip reports `检查更新（v0.2.0 可用）` in its right-click menu. `GET http://127.0.0.1:17800/state` exposes the same verdict as `update: current=… latest=… behind=…` without touching the UI.
 
+## Tests before publishing
+
+`0.1.10` was published with nothing exercising its new rule. A plugin restart had been read as proof; it only rebuilt empty state. Do not repeat that.
+
+```powershell
+node plugin/test/blank-session.test.mjs
+```
+
+The plugin's Session rules run without a Harness: the tests drive the real module through a fake Cordis context and read the snapshots it would have pushed.
+
+**A test that has never failed is decoration.** Before trusting a new one, run it against the previous release and confirm it fails there. Release tags exist only on the remote, so fetch them first, and run the old copy in a scratch directory:
+
+```powershell
+git fetch --tags --quiet
+$old = git rev-parse 'v0.1.9^{commit}'
+$scratch = Join-Path $env:TEMP 'dsh-lights-old\plugin'
+New-Item -ItemType Directory -Force "$scratch\test" | Out-Null
+git show "${old}:plugin/index.js" > "$scratch\index.js"
+'{ "type": "module" }' | Set-Content "$scratch\package.json" -Encoding utf8
+Copy-Item plugin\test\blank-session.test.mjs "$scratch\test\"
+node "$scratch\test\blank-session.test.mjs"    # must fail
+```
+
+Do the extraction in PowerShell, not `cmd`: `cmd` treats `^` as an escape and silently resolves the tag to the wrong commit, which turns this check into a false pass.
+
+For the app there is no harness yet, so a change is verified by rebuilding, launching the binary, and seeing the behaviour — `GET /state` and `focus.log` are the observation points. "The process is running" proves nothing.
+
+Still untested, and wanted:
+
+- the state machine's transitions (`running` → `waiting` → `done`) under approval and tool-call events
+- the ack round trip: click → `openSession` → `POST /ack` → row greys, and the restore on `failed`
+- the update download path (asset naming, checksum refusal, folder fallback)
+
 ## Checklist before committing
 
 A release has failed this list before, so it is written down rather than remembered.
 
+- **The tests pass, and they fail on the previous commit.** See above: a green run means nothing until it has been red once.
 - **Open every image you generated.** Look at it, do not trust the script's exit code. A cover once shipped with its title cut off and its subtitle overlapping, because regenerating the icon reran a script whose copy of the drawing code was stale. If a script can write a file, only one script may own it.
 - **`docs/cover.png` is 1280×640**, the GitHub social preview size, and its text sits inside the canvas.
 - **The exe's version info matches the tag**: Explorer → Properties → Details, or
