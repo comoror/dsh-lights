@@ -78,6 +78,16 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 
 Swap `--self-contained false` for `true` to ship a runtime-free ~150 MB build. Change `Scale` at the top of `MainWindow.xaml.cs` to resize the whole strip.
 
+## Tests
+
+The plugin's Session rules are testable without a Harness: the test drives the real module through a fake Cordis context and reads the snapshots it would have pushed.
+
+```powershell
+node plugin/test/blank-session.test.mjs
+```
+
+`blank-session.test.mjs` fails against the version that shipped a ghost light for a conversation nobody had prompted, which is the point of keeping it.
+
 ## Protocol
 
 The strip is a dumb renderer over a tiny local HTTP surface:
