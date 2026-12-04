@@ -2,7 +2,7 @@
 
 An always-on-top status strip for [DeepSeek Harness](https://github.com/deepseek-ai/dsh): one light per Session, so you can see who is running, who is waiting for you, and what just finished — without opening the app window.
 
-![preview](docs/preview.png)
+![DSH Lights](docs/cover.png)
 
 Two pieces, deliberately separate:
 

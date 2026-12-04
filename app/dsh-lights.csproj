@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>dsh-lights</AssemblyName>
     <RootNamespace>DshLights</RootNamespace>
-    <Version>0.1.8</Version>
+    <Version>0.1.9</Version>
     <!-- Without these the exe carries "dsh-lights" as company and description,
          which is what Explorer's Properties tab shows. -->
     <AssemblyTitle>DSH Lights</AssemblyTitle>
@@ -19,6 +19,7 @@
     <RepositoryUrl>https://github.com/comoror/dsh-lights</RepositoryUrl>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>icon.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
@@ -28,6 +29,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="whale.path.txt" />
+    <Resource Include="icon.ico" />
   </ItemGroup>
 
 </Project>
