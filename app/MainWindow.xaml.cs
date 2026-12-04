@@ -1538,6 +1538,11 @@ public partial class MainWindow : Window
         if (method == "POST" && path == "/host-ready")
         {
             _lastPush = DateTime.UtcNow;
+            // Kept for diagnosis: the Host half posts capability probes here.
+            if (body.Length > 0)
+            {
+                LogFocus($"host-ready {body[..Math.Min(body.Length, 2000)]}");
+            }
             return "{\"ok\":true}";
         }
 

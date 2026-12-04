@@ -23,6 +23,8 @@ Two pieces, deliberately separate:
 
 Clicking a light raises the DSH window, opens that Session, and greys the row out as "seen". A seen row leaves after 10 minutes; an unseen finished row stays for 2 hours.
 
+A conversation that was created and never used gets no light for long: the plugin reads `sessionListMetadata.blank` from the Session projection and drops such a Session 30 seconds after its last event, because DSH itself omits blank Sessions from its list.
+
 ## Requirements
 
 - Windows 10/11

@@ -22,6 +22,14 @@ const IDLE_RETENTION = 10 * 60 * 1000
 /** Finished work stays available far longer: green means "not looked at yet". */
 const DONE_RETENTION = 2 * 60 * 60 * 1000
 
+/**
+ * A conversation created and never used is blank: the Harness drops it from the
+ * session list, so a light for it would be a ghost. Give the human a moment to
+ * actually type something, then forget it.
+ */
+const BLANK_RETENTION = 30 * 1000
+const PRUNE_INTERVAL = 3000
+
 /** Tools whose open call means the human owes an answer. */
 const WAITING_TOOLS = new Set(['ask_user_question', 'plan_review'])
 
@@ -32,6 +40,8 @@ const CALL_STALE = 10 * 60 * 1000
 const sessions = new Map()
 let dirty = false
 let lastPush = 0
+let ctxRef
+let lastPrune = 0
 
 function post(path, body) {
   try {
@@ -65,6 +75,9 @@ function entryOf(session) {
       waiting: 0,
       calls: new Map(),
       reason: '',
+      hadTurn: false,
+      /** undefined = unknown, true = blank conversation (never prompted). */
+      blank: undefined,
     }
     sessions.set(id, entry)
   }
@@ -115,13 +128,36 @@ function settle(entry) {
 
 function snapshot() {
   const now = Date.now()
+
+  // `blank` comes from the projection, which is cheap but not free: refresh it
+  // on a slow cadence instead of on every 200ms push.
+  if (now - lastPrune >= PRUNE_INTERVAL) {
+    lastPrune = now
+    for (const entry of sessions.values()) {
+      try {
+        const meta = ctxRef?.sessionProjections?.snapshot?.(entry.raw)?.values?.sessionListMetadata
+        entry.blank = meta === undefined || meta === null ? undefined : meta.blank === true
+      } catch {
+        entry.blank = undefined
+      }
+    }
+  }
+
   const order = { waiting: 0, running: 1, error: 2, done: 3, idle: 4 }
   const list = []
   for (const entry of sessions.values()) {
+    const idleFor = now - entry.lastSeen
+
+    // Never-used conversation: the Harness does not list it, so neither do we.
+    if (!entry.hadTurn && entry.blank !== false && idleFor > BLANK_RETENTION) {
+      sessions.delete(entry.id)
+      continue
+    }
+
     // A quiet Session nobody has looked at is still information; only the ones
     // the strip reports as "seen" should age out quickly.
     const ttl = entry.state === 'idle' ? IDLE_RETENTION : DONE_RETENTION
-    if (now - entry.lastSeen > ttl && entry.state !== 'running' && entry.state !== 'waiting') {
+    if (idleFor > ttl && entry.state !== 'running' && entry.state !== 'waiting') {
       sessions.delete(entry.id)
       continue
     }
@@ -140,6 +176,7 @@ function snapshot() {
 }
 
 export function apply(ctx) {
+  ctxRef = ctx
   post('/host-ready', { pid: process.pid, node: process.version })
 
   let probed = false
@@ -155,6 +192,12 @@ export function apply(ctx) {
       info.valueKeys = snap?.values === undefined || snap?.values === null ? null : Object.keys(snap.values)
     } catch (error) { info.snapError = String(error?.message ?? error) }
     try { info.getType = typeof ctx.sessionTitle?.get?.(session) } catch (error) { info.getError = String(error?.message ?? error) }
+    // `blank` is what tells a fresh, never-prompted conversation apart from a
+    // real one: the Harness omits blank Sessions from the session list.
+    try {
+      const meta = ctx.sessionProjections?.snapshot?.(session)?.values?.sessionListMetadata
+      info.listMeta = meta === undefined ? null : { blank: meta?.blank, keys: Object.keys(meta ?? {}) }
+    } catch (error) { info.listMetaError = String(error?.message ?? error) }
     post('/host-ready', { probe: info })
   }
 
@@ -219,6 +262,7 @@ export function apply(ctx) {
     const data = event?.data ?? {}
     switch (event?.type) {
       case 'turn/start':
+        entry.hadTurn = true
         entry.turnOpen = true
         entry.reason = ''
         settle(entry)
@@ -256,6 +300,7 @@ export function apply(ctx) {
         break
       case 'session/title':
         if (typeof data.title === 'string') entry.title = data.title
+        entry.hadTurn = true
         break
       default:
         return
@@ -267,6 +312,7 @@ export function apply(ctx) {
     const entry = track(payload?.agent?.session)
     if (entry === undefined) return
     if (payload.status === 'running') {
+      entry.hadTurn = true
       entry.turnOpen = true
       settle(entry)
     } else {

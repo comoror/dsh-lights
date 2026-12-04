@@ -1,7 +1,7 @@
 {
-  "version": "0.1.9",
-  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.1.9/dsh-lights-0.1.9.exe",
-  "sha256": "e1242e2af0c5cc700dc4c15370ccb6a902a1e8a7c7cd1551850f58c33d54ea65",
-  "notes": "新增应用图标：胶囊 + 状态灯",
+  "version": "0.1.10",
+  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.1.10/dsh-lights-0.1.10.exe",
+  "sha256": "39ebd27525f6673757d6d2fd03d628db16dc7c7f3f6ef761ee5bfa408e60466a",
+  "notes": "新建但没用过的会话不再留下幽灵灯",
   "min_version": "0.0.0"
 }

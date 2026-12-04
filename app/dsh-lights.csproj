@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>dsh-lights</AssemblyName>
     <RootNamespace>DshLights</RootNamespace>
-    <Version>0.1.9</Version>
+    <Version>0.1.10</Version>
     <!-- Without these the exe carries "dsh-lights" as company and description,
          which is what Explorer's Properties tab shows. -->
     <AssemblyTitle>DSH Lights</AssemblyTitle>
