@@ -1,7 +1,7 @@
 {
-  "version": "0.2.1",
-  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.2.1/dsh-lights-0.2.1.exe",
-  "sha256": "61fc5f70a69f4e201847f6a52fce5792776c74b07e7104a2d90d4e72058c3aaa",
-  "notes": "未连接 DSH 时显示明确提示",
+  "version": "0.3.0",
+  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.3.0/dsh-lights-0.3.0.exe",
+  "sha256": "2e843672e563f31027b706eb5fc3d99324b560ed31c9a050447cd1a1da36fb82",
+  "notes": "插件会自动下载并启动灯条",
   "min_version": "0.0.0"
 }

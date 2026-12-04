@@ -55,9 +55,9 @@ plugin_manager action=install_bundle target=<本仓库的绝对路径>
 
 都没有，就打开 DSH → **插件** → **添加插件**，指向本仓库。改动即时生效，重启后保留。
 
-**2. 灯条。** 从 Releases 下载 `dsh-lights.exe`（或按下面的方法自行编译），然后运行。它只监听 `127.0.0.1:17800`，不向外发送任何数据。
+**装完插件就好了**，不需要第二步。插件首次使用时会把灯条下载到 `%LOCALAPPDATA%\dsh-lights\`（用更新清单里的 SHA-256 校验），然后启动它。只要装了 .NET 9 Desktop Runtime，就不用再手动下载任何东西。
 
-**两步缺一不可**：exe 只会画，插件才知道在跑什么。单独运行 exe 时它会显示 `未连接 DSH · 还没装插件？`，而不是假装空闲。
+也可以自己来：从 [Releases](https://github.com/comoror/dsh-lights/releases) 取 `dsh-lights-<版本>.exe` 直接运行；插件发现灯条已在运行就不会重复启动。反过来，没有插件时它会显示 `未连接 DSH · 还没装插件？`，而不是假装空闲。
 
 ## 使用
 

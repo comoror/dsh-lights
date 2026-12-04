@@ -7,12 +7,31 @@
  * missed frame costs nothing and a restarted strip resynchronizes on the next
  * push.
  *
+ * It also owns the strip's installation on Windows: if nothing answers on the
+ * port, it fetches the newest build into the user's local app data and starts
+ * it. Installing the plugin is therefore enough; there is no second download.
+ *
  * States: running (a turn is open) · waiting (a human decision is owed) ·
  * done (the last turn closed) · error (the last turn failed) · idle (nothing
  * observed yet in this process).
  */
 
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+
 const ENDPOINT = 'http://127.0.0.1:17800'
+
+/** Where the strip's own update manifest lives; it names the current build. */
+const MANIFEST_URL = 'https://update.0310298.com/dsh-lights/version.json'
+/** The plugin owns the copy it launches, so updates arrive here, not in Downloads. */
+const STRIP_DIR = path.join(process.env.LOCALAPPDATA ?? process.env.HOME ?? '.', 'dsh-lights')
+const STRIP_EXE = path.join(STRIP_DIR, 'dsh-lights.exe')
+const STRIP_VERSION_FILE = path.join(STRIP_DIR, 'version.txt')
+
+/** A download that hangs must not outlive the launch attempt. */
+const DOWNLOAD_TIMEOUT = 60_000
 
 /** Services read by this plugin; titles are cosmetic, so a missing one is contained below. */
 export const inject = ['sessionProjections', 'sessionTitle']
@@ -175,9 +194,104 @@ function snapshot() {
   return { v: 1, at: now, sessions: list }
 }
 
+// --------------------------------------------------------------- the strip
+
+const note = (message) => {
+  // One line, no stack: the DSH log is where a user looks when the strip is
+  // missing, and it should say why instead of staying silent.
+  console.log(`[dsh-lights] ${message}`)
+}
+
+async function stripAlive() {
+  try {
+    const response = await fetch(`${ENDPOINT}/state`, { signal: AbortSignal.timeout(1200) })
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
+async function fetchManifest() {
+  const response = await fetch(MANIFEST_URL, { signal: AbortSignal.timeout(10_000) })
+  if (!response.ok) throw new Error(`manifest ${response.status}`)
+  const manifest = await response.json()
+  if (typeof manifest?.download_url !== 'string' || !manifest.download_url.endsWith('.exe')) {
+    throw new Error('manifest has no .exe download_url')
+  }
+  return manifest
+}
+
+function installedVersion() {
+  try {
+    return fs.readFileSync(STRIP_VERSION_FILE, 'utf8').trim()
+  } catch {
+    return ''
+  }
+}
+
+async function downloadStrip(manifest) {
+  const response = await fetch(manifest.download_url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT) })
+  if (!response.ok) throw new Error(`download ${response.status}`)
+  const bytes = Buffer.from(await response.arrayBuffer())
+
+  if (typeof manifest.sha256 === 'string' && manifest.sha256.length > 0) {
+    const actual = createHash('sha256').update(bytes).digest('hex')
+    if (actual !== manifest.sha256.trim().toLowerCase()) {
+      throw new Error('checksum mismatch, refusing to run it')
+    }
+  }
+
+  fs.mkdirSync(STRIP_DIR, { recursive: true })
+  const partial = `${STRIP_EXE}.part`
+  fs.writeFileSync(partial, bytes)
+  fs.renameSync(partial, STRIP_EXE)
+  fs.writeFileSync(STRIP_VERSION_FILE, String(manifest.version ?? ''), 'utf8')
+  return bytes.length
+}
+
+/**
+ * Makes sure the strip is running, downloading it first when this machine has
+ * never seen it. Failures are reported once and never thrown into the agent
+ * run: a missing status strip must not break a conversation.
+ */
+async function ensureStrip() {
+  if (process.platform !== 'win32') {
+    note('the strip is Windows-only; tracking Sessions without it')
+    return
+  }
+  if (await stripAlive()) return
+
+  try {
+    const manifest = await fetchManifest()
+    const current = installedVersion()
+    if (!fs.existsSync(STRIP_EXE) || current !== String(manifest.version ?? '')) {
+      const size = await downloadStrip(manifest)
+      note(`downloaded strip ${manifest.version} (${size} bytes) to ${STRIP_DIR}`)
+    }
+
+    const child = spawn(STRIP_EXE, ['--managed'], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+      cwd: STRIP_DIR,
+    })
+    child.unref()
+    note(`started strip ${manifest.version} (pid ${child.pid})`)
+  } catch (error) {
+    note(`could not start the strip: ${error?.message ?? error}`)
+  }
+}
+
 export function apply(ctx) {
   ctxRef = ctx
   post('/host-ready', { pid: process.pid, node: process.version })
+
+  // Wait a moment so a DSH start is not competing with an exe launch for the
+  // disk and the profile lock, then make sure the strip exists and runs.
+  ctx.effect(() => {
+    const timer = setTimeout(() => { void ensureStrip() }, 1500)
+    return () => clearTimeout(timer)
+  }, 'status-bridge.strip')
 
   let probed = false
   /** One-shot capability probe: which title source this profile actually mounts. */

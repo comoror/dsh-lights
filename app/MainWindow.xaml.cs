@@ -62,6 +62,8 @@ public partial class MainWindow : Window
     private bool _soundEnabled;
     private DateTime _lastSoundAt = DateTime.MinValue;
     private bool _updateCheckEnabled;
+    /// <summary>True when the DSH plugin started this process and owns updates.</summary>
+    private bool _managed;
     private MenuItem? _checkItem;
     private string? _latestTag;
     private string? _releaseUrl;
@@ -150,7 +152,11 @@ public partial class MainWindow : Window
             await CheckForUpdatesAsync(manual: false);
         };
         _soundEnabled = LoadSound();
-        _updateCheckEnabled = LoadUpdateCheck();
+        // Launched by the DSH plugin: that half owns the binary and its updates,
+        // so a self-update here would fork the installation into two copies.
+        _managed = Environment.GetCommandLineArgs()
+            .Any(a => a.Equals("--managed", StringComparison.OrdinalIgnoreCase));
+        _updateCheckEnabled = !_managed && LoadUpdateCheck();
         RestorePosition();
         ContextMenu = BuildMenu();
 
@@ -814,27 +820,33 @@ public partial class MainWindow : Window
         };
         menu.Items.Add(sound);
 
-        var checkAuto = new MenuItem { Header = Strings.MenuCheckOnStart, IsCheckable = true, IsChecked = _updateCheckEnabled };
-        checkAuto.Click += (_, _) =>
+        // Managed mode has no update items at all: the plugin that started this
+        // process keeps the binary current, and offering a second update path
+        // would leave two copies with different versions.
+        if (!_managed)
         {
-            _updateCheckEnabled = checkAuto.IsChecked;
-            SaveUpdateCheck();
-        };
-        menu.Items.Add(checkAuto);
-
-        _checkItem = new MenuItem { Header = Strings.MenuCheck };
-        _checkItem.Click += async (_, _) =>
-        {
-            // A pending update turns the item into the install action, so the
-            // user does not have to wait through another network round trip.
-            if (_pendingUpdate is not null)
+            var checkAuto = new MenuItem { Header = Strings.MenuCheckOnStart, IsCheckable = true, IsChecked = _updateCheckEnabled };
+            checkAuto.Click += (_, _) =>
             {
-                await DownloadAndLaunchAsync(_pendingUpdate, silent: false);
-                return;
-            }
-            await CheckForUpdatesAsync(manual: true);
-        };
-        menu.Items.Add(_checkItem);
+                _updateCheckEnabled = checkAuto.IsChecked;
+                SaveUpdateCheck();
+            };
+            menu.Items.Add(checkAuto);
+
+            _checkItem = new MenuItem { Header = Strings.MenuCheck };
+            _checkItem.Click += async (_, _) =>
+            {
+                // A pending update turns the item into the install action, so the
+                // user does not have to wait through another network round trip.
+                if (_pendingUpdate is not null)
+                {
+                    await DownloadAndLaunchAsync(_pendingUpdate, silent: false);
+                    return;
+                }
+                await CheckForUpdatesAsync(manual: true);
+            };
+            menu.Items.Add(_checkItem);
+        }
 
         menu.Items.Add(new Separator());
         menu.Items.Add(Item(Strings.MenuQuit, () =>

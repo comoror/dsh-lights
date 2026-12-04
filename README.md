@@ -55,9 +55,9 @@ plugin_manager action=install_bundle target=<absolute path to this repository>
 
 Without those tools, open DSH → **Plugins** → **Add plugin** and point it at the repository. Changes apply live and survive restarts.
 
-**2. The strip.** Download `dsh-lights.exe` from Releases, or build it yourself (below), then run it. It listens on `127.0.0.1:17800` only; nothing leaves the machine.
+That is the whole installation. The plugin downloads the strip on first use — newest release into `%LOCALAPPDATA%\dsh-lights\`, checksum verified against the update manifest — and starts it. As long as the .NET 9 Desktop Runtime is installed, no second download is needed.
 
-Both steps are needed: the executable knows how to draw, the plugin knows what is running. Run the exe on its own and it says `no DSH yet — plugin installed?` rather than pretending to be idle.
+Prefer to run it yourself? Take `dsh-lights-<version>.exe` from [Releases](https://github.com/comoror/dsh-lights/releases) and launch it; the plugin detects the running strip and leaves it alone. Run it without the plugin and it says `no DSH yet — plugin installed?` rather than pretending to be idle.
 
 ## Using it
 
