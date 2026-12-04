@@ -1,0 +1,60 @@
+name: publish
+
+# Publishing goes through npm trusted publishing (OIDC): GitHub proves the
+# workflow's identity to npm, so no token is stored and no one-time password is
+# typed. A 2FA-bypass token could do this directly until npm removed that in
+# early 2027.
+#
+# The npm side trusts this exact file name, so renaming it breaks publishing:
+# https://www.npmjs.com/package/dsh-lights-bridge/access
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # the OIDC token npm exchanges for publish rights
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      # Trusted publishing needs a recent npm; the runner's bundled one is older.
+      - name: Update npm
+        run: npm install -g npm@latest
+
+      - name: Read the version
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+          echo "publishing dsh-lights-bridge@$version"
+
+      # Tagging twice, or dispatching on a released commit, must not fail the
+      # workflow: npm refuses to overwrite a version, and that is fine.
+      - name: Check whether this version is already on npm
+        id: check
+        run: |
+          if npm view "dsh-lights-bridge@${{ steps.version.outputs.value }}" version >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "already published, nothing to do"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test
+        if: steps.check.outputs.published == 'false'
+        run: node test/blank-session.test.mjs
+
+      - name: Publish
+        if: steps.check.outputs.published == 'false'
+        run: npm publish --provenance --access public

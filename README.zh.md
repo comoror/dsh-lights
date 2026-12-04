@@ -98,6 +98,11 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 
 把 `--self-contained false` 换成 `true` 可以得到不依赖运行时、约 150 MB 的版本。改 `MainWindow.xaml.cs` 顶部的 `Scale` 可以整体缩放灯条。
 
+## 发布
+
+发版不靠手打命令。推一个 `v*` tag 就会触发 `publish` workflow，它使用 npm 的 [trusted publishing](https://docs.npmjs.com/trusted-publishers)：GitHub 用 OIDC token 向 npm 证明这是本仓库的 workflow，因此**不需要存 token，也不需要输一次性验证码**。已发布的版本会被跳过，重复打 tag 不会让构建失败。
+
+这套信任关系只需在 npmjs.com 上配置一次（**package → Settings → Trusted publishing**，填本仓库和 workflow 文件名）；改掉 `.github/workflows/publish.yml` 的文件名会让发布失效，直到 npm 那边同步更新。
 ## 测试
 
 插件的会话规则不需要 Harness 就能测：测试用假的 Cordis 上下文驱动真实模块，然后读取它本应推送的快照。

@@ -96,6 +96,11 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 
 Swap `--self-contained false` for `true` to ship a runtime-free ~150 MB build. Change `Scale` at the top of `MainWindow.xaml.cs` to resize the whole strip.
 
+## Publishing
+
+Releases publish themselves. Pushing a `v*` tag runs the `publish` workflow, which uses npm [trusted publishing](https://docs.npmjs.com/trusted-publishers): GitHub proves the workflow's identity with an OIDC token, so no npm token is stored and nobody types a one-time password. The workflow skips versions that are already on the registry, so retagging cannot fail a build.
+
+That trust is configured once on npmjs.com (**package → Settings → Trusted publishing**) against this repository and the workflow file name; renaming `.github/workflows/publish.yml` breaks publishing until the npm side is updated.
 ## Tests
 
 The plugin's Session rules are testable without a Harness: the test drives the real module through a fake Cordis context and reads the snapshots it would have pushed.
