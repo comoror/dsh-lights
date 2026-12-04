@@ -35,13 +35,15 @@ A conversation that was created and never used gets no light for long: the plugi
 
 ## Install
 
-**1. The DSH plugin.** The repository *is* the plugin package, so either install path works:
+**1. The DSH plugin.** npm is the short path; the repository works as a fallback:
 
 ```powershell
-# from npm (once published)
 dsh plugin --profile desktop add dsh-lights-bridge
+```
 
-# or straight from this repository
+Published to npm as [`dsh-lights-bridge`](https://www.npmjs.com/package/dsh-lights-bridge). Without the npm registry, install straight from this repository:
+
+```powershell
 dsh plugin --profile desktop add github:comoror/dsh-lights
 ```
 
@@ -139,3 +141,9 @@ Release procedure: [docs/releasing.md](docs/releasing.md).
 ## License
 
 MIT. The whale mark is DeepSeek's own artwork, extracted from the DSH favicon; it is used here only to label the strip.
+
+## Marketplace listing
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
+This project authorises [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information on that site.

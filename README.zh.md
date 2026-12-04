@@ -35,13 +35,15 @@
 
 ## 安装
 
-**1. DSH 插件。** 仓库本身就是插件包，两条路径任选：
+**1. DSH 插件。** 优先用 npm（最短），装不了再从仓库源码安装：
 
 ```powershell
-# 从 npm 安装（发布之后）
 dsh plugin --profile desktop add dsh-lights-bridge
+```
 
-# 或者直接从仓库安装
+已发布到 npm：[`dsh-lights-bridge`](https://www.npmjs.com/package/dsh-lights-bridge)。不想用 npm registry 时，也可以直接从仓库安装：
+
+```powershell
 dsh plugin --profile desktop add github:comoror/dsh-lights
 ```
 
@@ -141,3 +143,7 @@ node test/blank-session.test.mjs
 ## 许可证
 
 MIT。鲸鱼标识是 DeepSeek 的图形，取自 DSH 的 favicon，这里仅用于标注灯条。
+
+## 收录声明
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
