@@ -133,6 +133,7 @@ public partial class MainWindow : Window
             // arrives, so this is the only chance to say "no data" instead of
             // leaving whatever placeholder the XAML carries.
             Rebuild();
+            UnpinDshIfTopmost();
 
             if (Environment.GetCommandLineArgs().Any(a => a.Equals("--update", StringComparison.OrdinalIgnoreCase)))
             {
@@ -1205,9 +1206,10 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint attach, uint attachTo, bool doAttach);
     [DllImport("user32.dll")] private static extern void SwitchToThisWindow(IntPtr hWnd, bool altTab);
     [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
-    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     private static readonly IntPtr HwndTop = new(0);
-    private static readonly IntPtr HwndTopmost = new(-1);
+    private static readonly IntPtr HwndNoTopmost = new(-2);
+    private const int WsExTopmost = 0x00000008;
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoActivate = 0x0010;
@@ -1230,6 +1232,27 @@ public partial class MainWindow : Window
         // handing it to DSH is the only path that survives the foreground lock.
         SetWindowLong(handle, GwlExStyle, style | WsExToolWindow);
         _selfHandle = handle;
+    }
+
+    /// <summary>
+    /// Undoes an older build's mistake. It raised DSH with HWND_TOPMOST and
+    /// never cleared the flag, which pinned the window above every other
+    /// window — including this strip — until the app restarted. Runs once at
+    /// startup; a window the user pinned deliberately is not our business, but
+    /// DSH being topmost is the signature of that bug.
+    /// </summary>
+    private void UnpinDshIfTopmost()
+    {
+        RefreshDshHandle();
+        if (_dshHwnd == IntPtr.Zero || !IsWindow(_dshHwnd)) return;
+
+        var style = GetWindowLong(_dshHwnd, GwlExStyle);
+        if ((style & WsExTopmost) == 0) return;
+
+        var ok = SetWindowPos(_dshHwnd, HwndNoTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        var error = Marshal.GetLastWin32Error();
+        var after = GetWindowLong(_dshHwnd, GwlExStyle);
+        LogFocus($"unpin dsh hwnd={_dshHwnd.ToInt64()} ok={ok} err={error} before=0x{style:X8} after=0x{after:X8}");
     }
 
     private void RefreshDshHandle()
@@ -1299,9 +1322,10 @@ public partial class MainWindow : Window
             _focusTrace += $" restore={!IsIconic(handle)}";
         }
 
-        // Z-order is not subject to the foreground lock: even when focus cannot
-        // be handed over, the window must become visible above everything else.
-        SetWindowPos(handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        // Z-order is not subject to the foreground lock, so raising the window
+        // helps even when focus cannot be handed over. Raise it only within the
+        // normal band: HWND_TOPMOST would pin DSH above everything, including
+        // this strip, and nothing would ever clear that again.
         SetWindowPos(handle, HwndTop, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
         BringWindowToTop(handle);
 
