@@ -1,5 +1,7 @@
 # DSH Lights
 
+**English** · [中文](README.zh.md)
+
 An always-on-top status strip for [DeepSeek Harness](https://github.com/deepseek-ai/dsh): one light per Session, so you can see who is running, who is waiting for you, and what just finished — without opening the app window.
 
 ![DSH Lights](docs/cover.png)
@@ -49,8 +51,10 @@ Without that tool, open DSH → **Plugins** → **Add plugin** and point it at t
 |---|---|
 | Click a light | raise DSH, open that Session, grey the row |
 | Drag the whale + `DSH` block | move the strip; the position is remembered |
-| Right-click anywhere | 回到顶部居中 / 开机自启 / 提示音 / 启动时检查更新 / 检查更新 / 退出 |
+| Right-click anywhere | center at top / start with Windows / sound / check for updates on start / check for updates / quit |
 | Cue on `done` / `waiting` / `error` | **off by default**; enable from the right-click menu |
+
+The interface follows the Windows display language (English or Chinese); `DSH_LIGHTS_LANG=en` or `=zh` forces one.
 
 ### Sounds
 
@@ -100,6 +104,7 @@ The strip is a dumb renderer over a tiny local HTTP surface:
 | `POST /ack` | plugin client half | report whether the switch worked |
 | `GET /state` | you | current lights, pending id, focus trace |
 | `GET /diag` | you | what the strip sees of the DSH processes |
+| `GET /selftest` | you | write access, probed per directory |
 | `GET /focus` | you | run the raise-window logic without a click |
 
 ## Updates

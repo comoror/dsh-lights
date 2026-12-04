@@ -1,7 +1,7 @@
 {
-  "version": "0.1.10",
-  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.1.10/dsh-lights-0.1.10.exe",
-  "sha256": "39ebd27525f6673757d6d2fd03d628db16dc7c7f3f6ef761ee5bfa408e60466a",
-  "notes": "新建但没用过的会话不再留下幽灵灯",
+  "version": "0.2.0",
+  "download_url": "https://github.com/comoror/dsh-lights/releases/download/v0.2.0/dsh-lights-0.2.0.exe",
+  "sha256": "b35fe390ad0a65a8cf6f5d24544b0c034c6e895e0e42932a8967f75c4c5a31c1",
+  "notes": "界面支持中文/英文，跟随系统语言",
   "min_version": "0.0.0"
 }

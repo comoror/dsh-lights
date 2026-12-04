@@ -370,14 +370,14 @@ public partial class MainWindow : Window
 
     private async Task CheckForUpdatesAsync(bool manual)
     {
-        if (_checkItem is not null) _checkItem.Header = manual ? "检查更新（查询中…）" : "检查更新";
+        if (_checkItem is not null) _checkItem.Header = manual ? Strings.MenuChecking : Strings.MenuCheck;
 
         var info = await FetchUpdateInfoAsync();
         if (info is null)
         {
             _updateSummary = "failed";
-            if (_checkItem is not null) _checkItem.Header = "检查更新";
-            if (manual) MessageBox.Show("检查更新失败：网络不可用或没有发布版本。", "DSH Lights");
+            if (_checkItem is not null) _checkItem.Header = Strings.MenuCheck;
+            if (manual) MessageBox.Show(Strings.CheckFailed, "DSH Lights");
             return;
         }
 
@@ -390,18 +390,18 @@ public partial class MainWindow : Window
 
         if (_checkItem is not null)
         {
-            _checkItem.Header = behind ? $"检查更新（{info.Version} 可用）" : "检查更新";
+            _checkItem.Header = behind ? Strings.MenuCheckAvailable(info.Version) : Strings.MenuCheck;
         }
 
         if (!behind)
         {
             _pendingUpdate = null;
-            if (manual) MessageBox.Show($"已是最新版本 v{CurrentVersion}。", "DSH Lights");
+            if (manual) MessageBox.Show(Strings.UpToDate(CurrentVersion), "DSH Lights");
             return;
         }
 
         _pendingUpdate = info;
-        var body = $"发现新版本 {info.Version}（当前 v{CurrentVersion}）。";
+        var body = Strings.NewVersion(info.Version, CurrentVersion);
         if (!string.IsNullOrWhiteSpace(info.Notes)) body += $"\n\n{info.Notes.Trim()}";
 
         // Offer once per version per run: a strip that nags on every launch is
@@ -414,8 +414,8 @@ public partial class MainWindow : Window
         var canDownload = !string.IsNullOrWhiteSpace(info.DownloadUrl)
             && info.DownloadUrl.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
         var prompt = canDownload
-            ? $"{body}\n\n现在下载到「下载」文件夹？下载完成后灯条会退出并启动新版本。"
-            : $"{body}\n\n这个版本没有直接下载地址，打开发布页？";
+            ? $"{body}\n\n{Strings.InstallPrompt}"
+            : $"{body}\n\n{Strings.ManualDownloadPrompt}";
 
         var answer = MessageBox.Show(prompt, "DSH Lights",
             MessageBoxButton.YesNo, MessageBoxImage.Information);
@@ -447,7 +447,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_checkItem is not null) _checkItem.Header = "正在下载更新…";
+        if (_checkItem is not null) _checkItem.Header = Strings.MenuDownloading;
         LogFocus($"update download start {info.Version} -> {target}");
 
         try
@@ -467,7 +467,7 @@ public partial class MainWindow : Window
                 if (!string.Equals(actual, info.Sha256.Trim().ToLowerInvariant(), StringComparison.Ordinal))
                 {
                     System.IO.File.Delete(partial);
-                    throw new InvalidOperationException("下载文件的 SHA-256 与清单不符。");
+                    throw new InvalidOperationException(Strings.ChecksumMismatch);
                 }
             }
 
@@ -476,10 +476,10 @@ public partial class MainWindow : Window
         catch (Exception error)
         {
             LogFocus($"update download failed: {error.GetType().Name} {error.Message}");
-            if (_checkItem is not null) _checkItem.Header = "检查更新";
+            if (_checkItem is not null) _checkItem.Header = Strings.MenuCheck;
             try { if (System.IO.File.Exists(partial)) System.IO.File.Delete(partial); } catch { /* best effort */ }
             if (silent) { Application.Current.Shutdown(1); return; }
-            MessageBox.Show($"下载更新失败：{error.Message}\n\n可以到发布页手动下载。", "DSH Lights");
+            MessageBox.Show(Strings.DownloadFailed(error.Message), "DSH Lights");
             return;
         }
 
@@ -504,7 +504,7 @@ public partial class MainWindow : Window
             LogFocus($"update launch failed: {error.GetType().Name}");
             if (!silent)
             {
-                MessageBox.Show($"新版本已下载到：\n{target}\n\n但自动启动失败，请手动运行。", "DSH Lights");
+                MessageBox.Show(Strings.LaunchFailed(target), "DSH Lights");
             }
             return;
         }
@@ -787,7 +787,7 @@ public partial class MainWindow : Window
     private ContextMenu BuildMenu()
     {
         var menu = new ContextMenu();
-        menu.Items.Add(Item("回到顶部居中", () =>
+        menu.Items.Add(Item(Strings.MenuResetPosition, () =>
         {
             _pinned = false;
             _lastLeft = double.NaN;
@@ -796,13 +796,13 @@ public partial class MainWindow : Window
         }));
         menu.Items.Add(new Separator());
 
-        var autostart = new MenuItem { Header = "开机自启", IsCheckable = true, IsChecked = AutostartEnabled() };
+        var autostart = new MenuItem { Header = Strings.MenuAutostart, IsCheckable = true, IsChecked = AutostartEnabled() };
         autostart.Click += (_, _) => SetAutostart(autostart.IsChecked);
         menu.Items.Add(autostart);
 
         // A checkbox is the conventional affordance for a toggle; naming the
         // state in the header as well was redundant and looked busy.
-        var sound = new MenuItem { Header = "提示音", IsCheckable = true, IsChecked = _soundEnabled };
+        var sound = new MenuItem { Header = Strings.MenuSound, IsCheckable = true, IsChecked = _soundEnabled };
         sound.Click += (_, _) =>
         {
             _soundEnabled = sound.IsChecked;
@@ -810,7 +810,7 @@ public partial class MainWindow : Window
         };
         menu.Items.Add(sound);
 
-        var checkAuto = new MenuItem { Header = "启动时检查更新", IsCheckable = true, IsChecked = _updateCheckEnabled };
+        var checkAuto = new MenuItem { Header = Strings.MenuCheckOnStart, IsCheckable = true, IsChecked = _updateCheckEnabled };
         checkAuto.Click += (_, _) =>
         {
             _updateCheckEnabled = checkAuto.IsChecked;
@@ -818,7 +818,7 @@ public partial class MainWindow : Window
         };
         menu.Items.Add(checkAuto);
 
-        _checkItem = new MenuItem { Header = "检查更新" };
+        _checkItem = new MenuItem { Header = Strings.MenuCheck };
         _checkItem.Click += async (_, _) =>
         {
             // A pending update turns the item into the install action, so the
@@ -833,7 +833,7 @@ public partial class MainWindow : Window
         menu.Items.Add(_checkItem);
 
         menu.Items.Add(new Separator());
-        menu.Items.Add(Item("退出 DSH Lights", () =>
+        menu.Items.Add(Item(Strings.MenuQuit, () =>
         {
             SavePosition();
             Application.Current.Shutdown();
