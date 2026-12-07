@@ -960,6 +960,8 @@ public partial class MainWindow : Window
         _acked.TryGetValue(session.Id, out var ack)
         && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ack.AtMs > AckHideMs;
 
+    /// <summary>Three states a lane can be in, as far as acknowledgement goes.</summary>
+    private string AckToken(SessionInfo session) => IsAckExpired(session) ? "x" : IsAcked(session) ? "a" : "-";
     private static FrameworkElement MakeDot(double size, SolidColorBrush brush)
     {
         return new Ellipse
@@ -1140,9 +1142,13 @@ public partial class MainWindow : Window
             _signature = "";
         }
 
+        // The acknowledgement state belongs in the signature: retiring a lane ten
+        // minutes after a click changes nothing about the Session, so without this
+        // the deadline would pass and the lane would stay until something else
+        // happened to trigger a rebuild.
         var signature = string.Join("|", _sessions.Values
             .OrderBy(session => session.Id, StringComparer.Ordinal)
-            .Select(session => $"{session.Id}:{session.State}:{session.Title}:{session.Since}"));
+            .Select(session => $"{session.Id}:{session.State}:{session.Title}:{session.Since}:{AckToken(session)}"));
         ApplyOpacity();
         if (signature == _signature) return;
         _signature = signature;
@@ -1715,7 +1721,9 @@ public partial class MainWindow : Window
 
         if (method == "GET" && path == "/state")
         {
-            var sessions = _sessions.Values.Select(session => new
+            // Only what is on screen: a retired lane is gone from the strip, and a
+            // state endpoint that still lists it invites reading the wrong thing.
+            var sessions = OrderedSessions().Select(session => new
             {
                 id = session.Id,
                 title = session.Title,
