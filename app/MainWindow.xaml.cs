@@ -1002,13 +1002,15 @@ public partial class MainWindow : Window
     private string Truncate(string text) =>
         text.Length > TitleChars ? text[..(TitleChars - 1)] + "…" : text;
 
-    /// <summary>Sessions in display order: hand-made position first, then arrival order.</summary>
+    /// <summary>Sessions in display order: newest first, and nothing else.</summary>
     private List<SessionInfo> OrderedSessions() => _sessions.Values
         .Where(session => !(IsAcked(session) && IsAckExpired(session)))
-        // Arrival order only: a lane that flips running -> done must stay put,
-        // otherwise the row under the pointer changes while you aim at it.
-        .OrderBy(session => IsAcked(session) ? 1 : 0)
-        .ThenBy(session => session.FirstSeen)
+        // One key, and one that never changes for a given Session. Sorting by
+        // "not yet acknowledged" first meant a lane jumped to the far end the
+        // moment it was clicked, and everything beside it shifted while the
+        // pointer was still moving. Arrival order is the only stable order, and
+        // newest-first is where a new lane can appear without moving the rest.
+        .OrderByDescending(session => session.FirstSeen)
         .ToList();
 
     private void Rebuild()
