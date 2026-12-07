@@ -1,96 +1,98 @@
 # DSH Lights
 
-**English** · [中文](README.zh.md)
+[English](README.en.md) · **中文**
 
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/comoror/dsh-lights)
 
-An always-on-top status strip for [DeepSeek Harness](https://github.com/deepseek-ai/dsh): one light per Session, so you can see who is running, who is waiting for you, and what just finished — without opening the app window.
+一条置顶的状态灯条，给 [DeepSeek Harness](https://github.com/deepseek-ai/dsh) 用：**一个会话一盏灯**，不用打开窗口就能看到谁在跑、谁在等你、什么刚刚结束。
 
 ![DSH Lights](docs/cover.png)
 
-Two pieces, deliberately separate:
+两个组件，故意分开：
 
-| Piece | What it does |
+| 组件 | 职责 |
 |---|---|
-| the repository root | A DSH bundle (`package.json`, `index.js`, `client.js`, `cordis.patch.yml`). Watches Session and Agent events, folds them into one state per Session, and pushes whole snapshots to `127.0.0.1:17800`. Its client half answers "the human clicked light X" by opening that Session. |
-| `app/` | A WPF strip on Windows. Renders the snapshots, handles clicks, remembers where you put it. Keeps no history — a restarted strip resynchronises on the next push. |
+| 仓库根目录 | 一个 DSH bundle（`package.json`、`index.js`、`client.js`、`cordis.patch.yml`）。监听会话与 Agent 事件，折叠成「每个会话一个状态」，把整份快照推给 `127.0.0.1:17800`。它的客户端半边负责响应「人点了第 X 个灯」，打开对应的会话。 |
+| `app/` | Windows 上的 WPF 灯条。渲染快照、处理点击、记住你把它拖到哪。它不保存历史——重启后靠下一次推送重新同步。 |
 
-## Lights
+## 灯的含义
 
-| Glyph | State | Meaning |
+| 图标 | 状态 | 含义 |
 |---|---|---|
-| 🌀 spinning 3/4 arc | `running` | a turn is open |
-| 🟢 green | `done` | finished, you have not looked at it yet |
-| 🟡 amber, blinking | `waiting` | a human decision is owed: an approval or a question |
-| 🔴 red | `error` | the last turn failed |
-| ⚫ grey | `idle` | known, quiet |
+| 🌀 转动的 3/4 圆环 | `running` | 有回合正在进行 |
+| 🟢 绿色 | `done` | 已结束，你还没看 |
+| 🟡 黄色，闪烁 | `waiting` | 需要你决策：审批或提问 |
+| 🔴 红色 | `error` | 上一个回合失败 |
+| ⚫ 灰色 | `idle` | 已知，但安静 |
 
-Clicking a light raises the DSH window, opens that Session, and greys the row out as "seen". A seen row leaves after 10 minutes; an unseen finished row stays for 2 hours.
+点一盏灯会把 DSH 窗口提到前台、打开那个会话，并把这一行变灰表示「已看过」。已看过的行 10 分钟后消失；未看过的结束行保留 2 小时。
 
-A conversation that was created and never used gets no light for long: the plugin reads `sessionListMetadata.blank` from the Session projection and drops such a Session 30 seconds after its last event, because DSH itself omits blank Sessions from its list.
+新建但从未使用过的会话不会长期留灯：插件从会话投影里读 `sessionListMetadata.blank`，对这类会话在最后一次事件后 30 秒丢弃，因为 DSH 自己也不会把它列出来。
 
-## Requirements
+## 环境要求
 
 - Windows 10/11
-- .NET 9 Desktop Runtime (for the prebuilt exe) or the .NET SDK to build
-- DeepSeek Harness, Desktop or Web
+- .NET 9 Desktop Runtime（用预编译的 exe 时）或 .NET SDK（自行编译时）
+- DeepSeek Harness，桌面版或网页版
 
-## Install
+## 安装
 
-**1. The DSH plugin.** npm is the short path; the repository works as a fallback:
+**1. DSH 插件。** 优先用 npm（最短），装不了再从仓库源码安装：
 
 ```powershell
 dsh plugin --profile desktop add dsh-lights-bridge
 ```
 
-Pick the profile you actually run: **`desktop` for the DSH desktop app, `web` for `npx dsh web`**. Installed into the wrong profile the plugin never loads, and the strip reports `no DSH yet`.
+`--profile` 要选你实际在用的那个：**DSH 桌面版用 `desktop`，`npx dsh web` 用 `web`**。装错 profile 时插件不会加载，灯条会显示「未连接 DSH」。
 
-Published to npm as [`dsh-lights-bridge`](https://www.npmjs.com/package/dsh-lights-bridge). Without the npm registry, install straight from this repository:
+已发布到 npm：[`dsh-lights-bridge`](https://www.npmjs.com/package/dsh-lights-bridge)。不想用 npm registry 时，也可以直接从仓库安装：
 
 ```powershell
 dsh plugin --profile desktop add github:comoror/dsh-lights
 ```
 
-Inside a DSH session with `plugin_manager` available, install the checkout instead:
+如果当前 DSH 会话里有 `plugin_manager`，也可以装本地检出：
 
 ```
-plugin_manager action=install_bundle target=<absolute path to this repository>
+plugin_manager action=install_bundle target=<本仓库的绝对路径>
 ```
 
-Without those tools, open DSH → **Plugins** → **Add plugin** and point it at the repository. Changes apply live and survive restarts.
+都没有，就打开 DSH → **插件** → **添加插件**，指向本仓库。改动即时生效，重启后保留。
 
-That is the whole installation. The plugin downloads the strip on first use — newest release into `%LOCALAPPDATA%\dsh-lights\`, checksum verified against the update manifest — and starts it. As long as the .NET 9 Desktop Runtime is installed, no second download is needed.
+**装完插件就好了**，不需要第二步。插件首次使用时会把灯条下载到 `%LOCALAPPDATA%\dsh-lights\`（用更新清单里的 SHA-256 校验），然后启动它。只要装了 .NET 9 Desktop Runtime，就不用再手动下载任何东西。
 
-Prefer to run it yourself? Take `dsh-lights-<version>.exe` from [Releases](https://github.com/comoror/dsh-lights/releases) and launch it; the plugin detects the running strip and leaves it alone. Run it without the plugin and it says `no DSH yet — plugin installed?` rather than pretending to be idle.
+也可以自己来：从 [Releases](https://github.com/comoror/dsh-lights/releases) 取 `dsh-lights-<版本>.exe` 直接运行；插件发现灯条已在运行就不会重复启动。反过来，没有插件时它会显示 `未连接 DSH · 还没装插件？`，而不是假装空闲。
 
-## Using it
+## 使用
 
-| Action | Effect |
+| 操作 | 效果 |
 |---|---|
-| Click a light | raise DSH, open that Session, grey the row |
-| Drag the whale + `DSH` block | move the strip; the position is remembered |
-| Right-click anywhere | center at top / start with Windows / sound / check for updates on start / check for updates / quit |
-| Cue on `done` / `waiting` / `error` | **off by default**; enable from the right-click menu |
+| 单击一盏灯 | 把 DSH 提到前台、打开该会话、这一行变灰 |
+| 按住鲸鱼 + `DSH` 区域拖动 | 移动灯条，位置会记住 |
+| 右键任意位置 | 回到顶部居中 / 开机自启 / 提示音 / 启动时检查更新 / 检查更新 / 退出 DSH Lights |
+| `done` / `waiting` / `error` 时的提示音 | **默认关闭**，在右键菜单里开启 |
 
-The interface follows the Windows display language (English or Chinese); `DSH_LIGHTS_LANG=en` or `=zh` forces one.
+界面语言跟随 Windows 显示语言（中文 / 英文），也可以用环境变量 `DSH_LIGHTS_LANG=zh` 或 `=en` 强制。
 
-### Sounds
+### 提示音
 
-Silent by default: a fresh install makes no noise, and the right-click menu item (it reads `提示音：开` / `提示音：关`) opts in. The preference is stored in `%LOCALAPPDATA%\dsh-lights\sound.txt`.
+默认静音：全新安装不会发出任何声音，右键菜单里那一项（`提示音` 复选框）用来开启。偏好保存在 `%LOCALAPPDATA%\dsh-lights\sound.txt`。
 
-| Transition | Cue | Fallback if the WAV is missing |
+| 状态变化 | 声音 | 系统缺少对应 WAV 时 |
 |---|---|---|
-| → `done` | `%WINDIR%\Media\tada.wav` | synthesised 587 Hz ping |
-| → `waiting` | `%WINDIR%\Media\Windows Exclamation.wav` | synthesised 660→990 Hz |
-| → `error` | `%WINDIR%\Media\Windows Critical Stop.wav` | synthesised 520→392→294 Hz |
+| → `done` | `%WINDIR%\Media\tada.wav` | 合成的 587 Hz 短音 |
+| → `waiting` | `%WINDIR%\Media\Windows Exclamation.wav` | 合成的 660→990 Hz 双音 |
+| → `error` | `%WINDIR%\Media\Windows Critical Stop.wav` | 合成的 520→392→294 Hz 三音 |
 
-Windows cues are referenced at runtime, not bundled: no Microsoft audio ships in this repo. Why not `MessageBeep`: sound schemes routinely map several events to the same WAV (on the author's machine `Asterisk` and `Exclamation` were literally the same file), so "finished" and "needs your decision" would sound identical. Playing a specific WAV is deterministic; the synthesised fallback keeps the three cues distinguishable on trimmed installs.
+Windows 的系统音是**运行时引用**，不打包进仓库，本仓库不含任何微软音频。
 
-Cues are debounced to one per 2 seconds, so several lanes finishing together do not become a machine gun.
+为什么不用 `MessageBeep`：系统声音方案经常把多个事件映射到同一个 WAV（作者机器上 `Asterisk` 和 `Exclamation` 就是同一个文件），那样「完成」和「等你决策」听起来完全一样。按路径播放指定文件才是确定的；合成音兜底则保证精简版系统上三种音仍可区分。
 
-State lives in `%LOCALAPPDATA%\dsh-lights\` (`window.txt`, `sound.txt`). Deleting it is the same as resetting the position.
+提示音有 2 秒去抖，多个会话同时结束不会变成机关枪。
 
-## Build
+状态文件在 `%LOCALAPPDATA%\dsh-lights\`（`window.txt`、`sound.txt`）。删掉它等同于重置位置。
+
+## 编译
 
 ```powershell
 cd app
@@ -98,61 +100,59 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 # app\bin\Release\net9.0-windows\win-x64\publish\dsh-lights.exe
 ```
 
-Swap `--self-contained false` for `true` to ship a runtime-free ~150 MB build. Change `Scale` at the top of `MainWindow.xaml.cs` to resize the whole strip.
+把 `--self-contained false` 换成 `true` 可以得到不依赖运行时、约 150 MB 的版本。改 `MainWindow.xaml.cs` 顶部的 `Scale` 可以整体缩放灯条。
 
-## Publishing
+## 发布
 
-Releases publish themselves. Pushing a `v*` tag runs the `publish` workflow, which uses npm [trusted publishing](https://docs.npmjs.com/trusted-publishers): GitHub proves the workflow's identity with an OIDC token, so no npm token is stored and nobody types a one-time password. The workflow skips versions that are already on the registry, so retagging cannot fail a build.
+发版不靠手打命令。推一个 `v*` tag 就会触发 `publish` workflow，它使用 npm 的 [trusted publishing](https://docs.npmjs.com/trusted-publishers)：GitHub 用 OIDC token 向 npm 证明这是本仓库的 workflow，因此**不需要存 token，也不需要输一次性验证码**。已发布的版本会被跳过，重复打 tag 不会让构建失败。
 
-That trust is configured once on npmjs.com (**package → Settings → Trusted publishing**) against this repository and the workflow file name; renaming `.github/workflows/publish.yml` breaks publishing until the npm side is updated.
-## Tests
+这套信任关系只需在 npmjs.com 上配置一次（**package → Settings → Trusted publishing**，填本仓库和 workflow 文件名）；改掉 `.github/workflows/publish.yml` 的文件名会让发布失效，直到 npm 那边同步更新。
+## 测试
 
-The plugin's Session rules are testable without a Harness: the test drives the real module through a fake Cordis context and reads the snapshots it would have pushed.
+插件的会话规则不需要 Harness 就能测：测试用假的 Cordis 上下文驱动真实模块，然后读取它本应推送的快照。
 
 ```powershell
 node test/blank-session.test.mjs
 ```
 
-`blank-session.test.mjs` fails against the version that shipped a ghost light for a conversation nobody had prompted, which is the point of keeping it.
+`blank-session.test.mjs` 在「会留下幽灵灯」的那个版本上会失败——这正是保留它的理由。
 
-## Protocol
+## 接口
 
-The strip is a dumb renderer over a tiny local HTTP surface:
+灯条只是一个哑渲染器，事实来自一层很小的本地 HTTP 接口：
 
-| Endpoint | Caller | Purpose |
+| 端点 | 调用者 | 用途 |
 |---|---|---|
-| `POST /snapshot` | plugin host half | full state snapshot |
-| `POST /host-ready` | plugin host half | handshake |
-| `GET /pending` | plugin client half | take the clicked Session id |
-| `POST /ack` | plugin client half | report whether the switch worked |
-| `GET /state` | you | current lights, pending id, focus trace |
-| `GET /diag` | you | what the strip sees of the DSH processes |
-| `GET /selftest` | you | write access, probed per directory |
-| `GET /focus` | you | run the raise-window logic without a click |
+| `POST /snapshot` | 插件宿主半边 | 全量状态快照 |
+| `POST /host-ready` | 插件宿主半边 | 握手 |
+| `GET /pending` | 插件客户端半边 | 取走被点击的会话 id |
+| `POST /ack` | 插件客户端半边 | 回报切换是否成功 |
+| `GET /state` | 人 | 当前灯、待处理 id、聚焦诊断 |
+| `GET /diag` | 人 | 灯条看到的 DSH 进程信息 |
+| `GET /selftest` | 人 | 逐个目录探测可写性 |
+| `GET /focus` | 人 | 不点击也执行一次提窗逻辑 |
 
-## Updates
+## 更新
 
-Once a day the strip reads a small static manifest, `https://update.0310298.com/dsh-lights/version.json`, and compares its `version` against the running build. If a newer one exists it asks, downloads the build into your Downloads folder as `dsh-lights-<version>.exe`, verifies the SHA-256 from the manifest, then exits and starts the new copy.
+每天最多一次，灯条读取静态清单 `https://update.0310298.com/dsh-lights/version.json`，把里面的 `version` 与当前版本比较。若有新版，它会询问，然后把新版本以 `dsh-lights-<版本>.exe` 下载到「下载」文件夹，用清单里的 SHA-256 校验，最后退出并启动新版本。
 
-Nothing is overwritten: every build keeps its version in the file name, so a bad download can never damage the copy that is running, and rolling back is just starting the older file. If the SHA-256 does not match, the file is deleted and nothing starts.
+**不覆盖任何文件**：每个版本的文件名都带版本号，所以一次坏的下载不可能破坏正在运行的那份，回滚就是启动旧文件。校验不通过则删除文件、不启动任何东西。
 
-The check runs at most once per day (a manual check from the menu is always allowed) and falls back to the GitHub release API only if the manifest is unreachable. Unauthenticated GitHub API calls are capped at 60/hour per IP, shared by everyone behind the same NAT — that is why the manifest exists. `GET http://127.0.0.1:17800/state` reports the verdict as `update: current=… latest=… behind=…`.
+检查每天最多一次（菜单里的手动检查不受限）；只有清单不可达时才回退到 GitHub Release API。匿名 GitHub API 每 IP 每小时限 60 次，同一 NAT 下所有人共享——这就是自建清单存在的原因。`GET http://127.0.0.1:17800/state` 会把结论以 `update: current=… latest=… behind=…` 暴露出来。
 
-Release procedure: [docs/releasing.md](docs/releasing.md).
+发版流程见 [docs/releasing.md](docs/releasing.md)。
 
-## Known limits
+## 已知限制
 
-- Windows only. The strip is WPF and uses Win32 for the always-on-top, no-taskbar behaviour.
-- A turn already running when the plugin mounts does not appear until its next event: the plugin learns state from the live feed and deliberately does not replay the Session log.
-- Raising DSH depends on the window being restorable; a window minimised to tray by another tool may still need one manual click.
-- Subagent Sessions are folded into their parent and never get their own light.
+- 仅 Windows。灯条是 WPF，置顶、不进任务栏依赖 Win32。
+- 插件挂载时已经在跑的回合，要等它的下一个事件才会出现：插件只从实时事件流学状态，刻意不重放会话日志。
+- 提窗依赖窗口可被还原；若窗口被其他工具最小化到托盘，可能仍需手动点一次。
+- 子代理会话会折叠到它的父会话，不会单独占一盏灯。
 
-## License
+## 许可证
 
-MIT. The whale mark is DeepSeek's own artwork, extracted from the DSH favicon; it is used here only to label the strip.
+MIT。鲸鱼标识是 DeepSeek 的图形，取自 DSH 的 favicon，这里仅用于标注灯条。
 
-## Marketplace listing
+## 收录声明
 
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
-
-This project authorises [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information on that site.
