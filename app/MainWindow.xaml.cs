@@ -55,7 +55,10 @@ public partial class MainWindow : Window
     }
 
     private readonly Dictionary<string, SessionInfo> _sessions = new();
-    private readonly Dictionary<string, string> _acked = new();
+    /// <summary>One acknowledgement: what was seen, and when it was seen.</summary>
+    private readonly record struct Ack(string Key, long AtMs);
+
+    private readonly Dictionary<string, Ack> _acked = new();
     private readonly Dictionary<string, string> _lastStates = new();
     private readonly Dictionary<string, SolidColorBrush> _brushes = new();
     private long _nextSeen;
@@ -945,11 +948,17 @@ public partial class MainWindow : Window
     private static string Key(SessionInfo session) => $"{session.State}:{session.Since}";
 
     private bool IsAcked(SessionInfo session) =>
-        _acked.TryGetValue(session.Id, out var key) && key == Key(session);
+        _acked.TryGetValue(session.Id, out var ack) && ack.Key == Key(session);
 
-    /// <summary>A row the human already opened leaves after a short grace period.</summary>
-    private static bool IsAckExpired(SessionInfo session) =>
-        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - session.Since > AckHideMs;
+    /// <summary>
+    /// A row the human already opened retires a while after they opened it. It used
+    /// to be timed from the Session's own last change, so clicking a lane that had
+    /// been finished for ten minutes removed it on the spot - reading as "clicking
+    /// deletes lanes".
+    /// </summary>
+    private bool IsAckExpired(SessionInfo session) =>
+        _acked.TryGetValue(session.Id, out var ack)
+        && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ack.AtMs > AckHideMs;
 
     private static FrameworkElement MakeDot(double size, SolidColorBrush brush)
     {
@@ -1004,7 +1013,7 @@ public partial class MainWindow : Window
 
     /// <summary>Sessions in display order: newest first, and nothing else.</summary>
     private List<SessionInfo> OrderedSessions() => _sessions.Values
-        .Where(session => !(IsAcked(session) && IsAckExpired(session)))
+        .Where(session => !IsAckExpired(session))
         // One key, and one that never changes for a given Session. Sorting by
         // "not yet acknowledged" first meant a lane jumped to the far end the
         // moment it was clicked, and everything beside it shifted while the
@@ -1070,7 +1079,7 @@ public partial class MainWindow : Window
                 _clicks++;
                 LogFocus($"click #{_clicks} id={target.Id} state={target.State}");
                 _pending = target.Id;
-                _acked[target.Id] = Key(target);
+                _acked[target.Id] = new Ack(Key(target), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 _signature = "";
                 FocusDsh();
                 LogFocus($"trace {_focusTrace}");
