@@ -62,6 +62,13 @@ let lastPush = 0
 let ctxRef
 let lastPrune = 0
 
+/**
+ * The Harness session store, resolved through an optional injection. A Cordis
+ * context only resolves the services it declared, so `sessions` has to arrive
+ * through inject(); reading ctx.get('sessions') alone comes back undefined.
+ */
+let sessionsService
+
 function post(path, body) {
   try {
     void fetch(ENDPOINT + path, {
@@ -150,9 +157,17 @@ function settle(entry) {
  * service cannot be reached. Reaching it is what lets the strip show a Session
  * that has been quiet for hours instead of forgetting it.
  */
+let notedFallback = false
+
 function liveSessions() {
   try {
-    const service = ctxRef?.get?.('sessions') ?? ctxRef?.sessions
+    // A Cordis context only resolves the services it declared, so `sessions`
+    // has to arrive through inject(); ctx.get() alone comes back undefined.
+    const service = sessionsService ?? ctxRef?.get?.('sessions') ?? ctxRef?.sessions
+    if (service?.list === undefined && !notedFallback) {
+      notedFallback = true
+      note('no sessions service on this Harness; falling back to time-based retention')
+    }
     const list = service?.list?.()
     if (!Array.isArray(list)) return undefined
     const byId = new Map()
@@ -186,6 +201,7 @@ function snapshot() {
     // running Session could have no light.
     const live = liveSessions()
     if (live !== undefined) {
+      let adopted = 0
       for (const [id, session] of live) {
         if (sessions.has(id)) continue
         const entry = entryOf(session)
@@ -213,7 +229,9 @@ function snapshot() {
         const known = Number.isFinite(promptedAt) && promptedAt > 0 ? promptedAt : 0
         entry.since = known
         entry.lastSeen = known
+        adopted += 1
       }
+      if (adopted > 0) note(`adopted ${adopted} existing session(s) from the Harness`)
     }
   }
 
@@ -458,6 +476,17 @@ async function ensureStrip() {
 
 export function apply(ctx) {
   ctxRef = ctx
+
+  // Optional injection: a Harness that does not offer the store keeps the timer
+  // fallback below instead of failing to mount.
+  try {
+    ctx.inject(['sessions'], (live) => {
+      sessionsService = live.sessions
+    })
+  } catch {
+    sessionsService = undefined
+  }
+
   post('/host-ready', { pid: process.pid, node: process.version })
 
   // Wait a moment so a DSH start is not competing with an exe launch for the
