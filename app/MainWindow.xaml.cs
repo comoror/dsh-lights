@@ -43,6 +43,12 @@ public partial class MainWindow : Window
     /// <summary>How long an already-opened row lingers grey before it leaves.</summary>
     private static readonly long AckHideMs = 10 * 60 * 1000;
 
+    /// <summary>Lanes that stay on screen however long ago they were clicked.</summary>
+    private const int AlwaysVisible = 3;
+
+    /// <summary>Beyond the newest few, a lane leaves after this much quiet.</summary>
+    private static readonly long QuietRetentionMs = 30 * 60 * 1000;
+
     // ----------------------------------------------------------------- state
     private sealed class SessionInfo
     {
@@ -1014,15 +1020,45 @@ public partial class MainWindow : Window
         text.Length > TitleChars ? text[..(TitleChars - 1)] + "…" : text;
 
     /// <summary>Sessions in display order: newest first, and nothing else.</summary>
-    private List<SessionInfo> OrderedSessions() => _sessions.Values
-        .Where(session => !IsAckExpired(session))
-        // One key, and one that never changes for a given Session. Sorting by
-        // "not yet acknowledged" first meant a lane jumped to the far end the
-        // moment it was clicked, and everything beside it shifted while the
-        // pointer was still moving. Arrival order is the only stable order, and
-        // newest-first is where a new lane can appear without moving the rest.
-        .OrderByDescending(session => session.FirstSeen)
-        .ToList();
+    private List<SessionInfo> OrderedSessions()
+    {
+        var ordered = _sessions.Values
+            .OrderByDescending(session => session.FirstSeen)
+            .ToList();
+
+        if (ordered.Count == 0) return ordered;
+
+        // "At least the three most recent" is a rule about the whole set, so pick
+        // them by activity, not by where they happen to sit in the row.
+        var recent = ordered
+            .OrderByDescending(session => session.Since)
+            .Take(AlwaysVisible)
+            .Select(session => session.Id)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var visible = new List<SessionInfo>(ordered.Count);
+        foreach (var session in ordered)
+        {
+            if (recent.Contains(session.Id))
+            {
+                // The three newest are always on screen, however quiet or clicked.
+                visible.Add(session);
+                continue;
+            }
+
+            // Beyond those, a lane leaves once it has been quiet for the cutoff.
+            // Time is measured from its last change, the only clock the strip has.
+            var quiet = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - session.Since > QuietRetentionMs;
+
+            // An acknowledged lane retires earlier than that, and neither rule may
+            // empty the strip: the three above already guarantee a floor.
+            if (quiet || IsAckExpired(session)) continue;
+            visible.Add(session);
+        }
+        return visible;
+    }
+
+
 
     private void Rebuild()
     {
@@ -1111,6 +1147,18 @@ public partial class MainWindow : Window
 
         ApplyOpacity();
         Place();
+
+        // Place() runs before the new lanes are measured, so a strip that just grew
+        // wider than the screen kept its old left edge and pushed the newest lanes
+        // off the right side - a running conversation was there, just not on screen.
+        // Clamp again once layout has settled.
+        Dispatcher.BeginInvoke(
+            new Action(() =>
+            {
+                UpdateLayout();
+                ClampToScreen();
+            }),
+            System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     /// <summary>
@@ -1732,9 +1780,21 @@ public partial class MainWindow : Window
                 muted = IsAcked(session),
             }).ToList();
 
+            // Everything the bridge has told us, with the reason it is not on
+            // screen. `sessions` above is what a viewer actually sees.
+            var visibleIds = sessions.Select(session => session.id).ToHashSet(StringComparer.Ordinal);
+            var known = _sessions.Values.Select(session => new
+            {
+                id = session.Id,
+                state = session.State,
+                title = session.Title,
+                hidden = !visibleIds.Contains(session.Id),
+            }).ToList();
+
             var payload = new
             {
                 pending = _pending,
+                known,
                 lastAck = _lastAck,
                 clicks = _clicks,
                 focusTrace = _focusTrace,
