@@ -145,6 +145,26 @@ function settle(entry) {
   }
 }
 
+/**
+ * The conversations the Harness still has, keyed by id, or undefined when the
+ * service cannot be reached. Reaching it is what lets the strip show a Session
+ * that has been quiet for hours instead of forgetting it.
+ */
+function liveSessions() {
+  try {
+    const service = ctxRef?.get?.('sessions') ?? ctxRef?.sessions
+    const list = service?.list?.()
+    if (!Array.isArray(list)) return undefined
+    const byId = new Map()
+    for (const session of list) {
+      if (typeof session?.id === 'string') byId.set(session.id, session)
+    }
+    return byId
+  } catch {
+    return undefined
+  }
+}
+
 function snapshot() {
   const now = Date.now()
 
@@ -160,8 +180,44 @@ function snapshot() {
         entry.blank = undefined
       }
     }
+
+    // Adopt conversations that existed before this plugin mounted. Without this
+    // they stay invisible until they happen to speak, which is the whole reason a
+    // running Session could have no light.
+    const live = liveSessions()
+    if (live !== undefined) {
+      for (const [id, session] of live) {
+        if (sessions.has(id)) continue
+        const entry = entryOf(session)
+        if (entry === undefined) continue
+
+        // The blank flag decides whether a never-prompted conversation is a ghost.
+        // Read it now rather than next pass: an adopted lane has no history, and
+        // the blank rule would otherwise drop it before it is ever plotted.
+        let meta
+        try {
+          meta = ctxRef?.sessionProjections?.snapshot?.(session)?.values?.sessionListMetadata
+        } catch {
+          meta = undefined
+        }
+        entry.blank = meta === undefined || meta === null ? undefined : meta.blank === true
+
+        // A conversation the Harness lists has been used; only blank ones are new.
+        entry.hadTurn = entry.blank === false
+        entry.state = 'idle'
+
+        // Age from the projection when it says when the conversation was last
+        // prompted: ranking three lanes by age needs an age. Without one the lane
+        // sorts oldest, which is wrong but harmless - it only loses its place.
+        const promptedAt = Number(meta?.lastPromptAt)
+        const known = Number.isFinite(promptedAt) && promptedAt > 0 ? promptedAt : 0
+        entry.since = known
+        entry.lastSeen = known
+      }
+    }
   }
 
+  const live = liveSessions()
   const order = { waiting: 0, running: 1, error: 2, done: 3, idle: 4 }
   const list = []
   for (const entry of sessions.values()) {
@@ -173,13 +229,23 @@ function snapshot() {
       continue
     }
 
-    // A quiet Session nobody has looked at is still information; only the ones
-    // the strip reports as "seen" should age out quickly.
-    const ttl = entry.state === 'idle' ? IDLE_RETENTION : DONE_RETENTION
-    if (idleFor > ttl && entry.state !== 'running' && entry.state !== 'waiting') {
-      sessions.delete(entry.id)
-      continue
+    if (live !== undefined) {
+      // The Harness is the source of truth for existence: a conversation it has
+      // dropped is gone, and one it still has stays however long it has been quiet.
+      if (!live.has(entry.id)) {
+        sessions.delete(entry.id)
+        continue
+      }
+    } else {
+      // No way to ask, so fall back to forgetting quiet Sessions. Losing a light
+      // is better than showing one for a conversation that no longer exists.
+      const ttl = entry.state === 'idle' ? IDLE_RETENTION : DONE_RETENTION
+      if (idleFor > ttl && entry.state !== 'running' && entry.state !== 'waiting') {
+        sessions.delete(entry.id)
+        continue
+      }
     }
+
     list.push({
       id: entry.id,
       title: entry.title,
