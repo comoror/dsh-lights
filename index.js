@@ -157,6 +157,33 @@ function settle(entry) {
  * service cannot be reached. Reaching it is what lets the strip show a Session
  * that has been quiet for hours instead of forgetting it.
  */
+/**
+ * Track one Session and give it a title. A Session already running when this
+ * plugin mounts has a durable title event this process never saw, so the title is
+ * read from the services rather than waited for; an adopted lane would otherwise
+ * be the only one on the strip labelled with its id.
+ */
+function trackSession(session) {
+  const entry = entryOf(session)
+  if (entry === undefined || entry.title !== '') return entry
+
+  let title
+  try {
+    title = ctxRef?.sessionTitle?.get?.(session)
+  } catch {
+    title = undefined
+  }
+  if (typeof title !== 'string' || title === '') {
+    try {
+      title = ctxRef?.sessionProjections?.snapshot?.(session)?.values?.title
+    } catch {
+      title = undefined
+    }
+  }
+  if (typeof title === 'string' && title !== '') entry.title = title
+  return entry
+}
+
 let notedFallback = false
 
 function liveSessions() {
@@ -204,7 +231,9 @@ function snapshot() {
       let adopted = 0
       for (const [id, session] of live) {
         if (sessions.has(id)) continue
-        const entry = entryOf(session)
+        // track(), not entryOf(): an adopted lane needs its title read from the
+        // services, or it is the one lane labelled with a raw id.
+        const entry = trackSession(session)
         if (entry === undefined) continue
 
         // The blank flag decides whether a never-prompted conversation is a ghost.
@@ -218,8 +247,11 @@ function snapshot() {
         }
         entry.blank = meta === undefined || meta === null ? undefined : meta.blank === true
 
-        // A conversation the Harness lists has been used; only blank ones are new.
-        entry.hadTurn = entry.blank === false
+        // Listed means real. The Harness keeps blank conversations out of this list
+        // already, so an adopted Session has been used whether or not the
+        // projection says so - and treating it as unused made the blank rule drop
+        // it on the very next pass, which is what turned adoption into a loop.
+        entry.hadTurn = true
         entry.state = 'idle'
 
         // Age from the projection when it says when the conversation was last
@@ -534,26 +566,7 @@ export function apply(ctx) {
    * this process mounts has one that this plugin never saw. Read the folded
    * title from the service instead of waiting for the next revision.
    */
-  const track = (session) => {
-    const entry = entryOf(session)
-    if (entry !== undefined && entry.title === '') {
-      let title
-      try {
-        title = ctx.sessionTitle?.get?.(session)
-      } catch {
-        title = undefined
-      }
-      if (typeof title !== 'string' || title === '') {
-        try {
-          title = ctx.sessionProjections?.snapshot?.(session)?.values?.title
-        } catch {
-          title = undefined
-        }
-      }
-      if (typeof title === 'string' && title !== '') entry.title = title
-    }
-    return entry
-  }
+  const track = (session) => trackSession(session)
 
   ctx.effect(() => {
     const pushTimer = setInterval(() => {

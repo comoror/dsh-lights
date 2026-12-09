@@ -27,8 +27,8 @@ const disposers = []
 // What the Harness would answer: one quiet conversation that has never spoken to
 // this plugin, and one more that will be dropped partway through.
 let listed = [
-  { id: 'session-quiet', meta: { blank: false } },
-  { id: 'session-dropped', meta: { blank: false } },
+  { id: 'session-quiet', title: '安静的会话', meta: { blank: false } },
+  { id: 'session-dropped', title: '会被删掉的会话', meta: { blank: false } },
 ]
 
 const ctx = {
@@ -40,13 +40,13 @@ const ctx = {
     if (!handlers.has(event)) handlers.set(event, [])
     handlers.get(event).push(handler)
   },
-  get(service) {
-    return service === 'sessions' ? { list: () => listed } : undefined
+  inject(services, callback) {
+    if (services.includes('sessions')) callback({ sessions: { list: () => listed } })
   },
   sessionProjections: {
     snapshot: (session) => ({ values: { sessionListMetadata: session?.meta } }),
   },
-  sessionTitle: { get: () => '' },
+  sessionTitle: { get: (session) => session?.title ?? '' },
 }
 
 const emit = (event, ...args) => {
@@ -72,6 +72,13 @@ assert.ok(
   ids().includes('session-quiet'),
   `a listed Session must get a light without ever speaking: ${ids().join(', ')}`,
 )
+
+const quiet = posts.at(-1)?.sessions?.find((session) => session.id === 'session-quiet')
+assert.equal(
+  quiet?.title,
+  '安静的会话',
+  `an adopted Session must carry its title, not its id: ${JSON.stringify(quiet)}`,
+)
 assert.ok(ids().includes('session-dropped'), `both listed Sessions belong: ${ids().join(', ')}`)
 
 // Long past every old retention window, the quiet lanes are still there because
@@ -88,7 +95,7 @@ assert.ok(
 )
 
 // Drop one from the Harness: now the plugin must forget it.
-listed = [{ id: 'session-quiet', meta: { blank: false } }]
+listed = [{ id: 'session-quiet', title: '安静的会话', meta: { blank: false } }]
 await drive()
 assert.ok(
   !ids().includes('session-dropped'),

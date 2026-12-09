@@ -40,6 +40,9 @@ internal static class Strings
     // that the strip has no data at all, and saying "idle" implies it does.
     public static string Idle => T("空闲", "idle");
     public static string NoHost => T("未连接 DSH · 还没装插件？", "no DSH yet — plugin installed?");
+
+    /// <summary>A lane whose Session has no title yet.</summary>
+    public static string Untitled => T("未命名会话", "untitled session");
     public static string NoHostTip => T(
         "灯条本身不读会话，需要先安装仓库里的 plugin/ 目录。详见 README 的「安装」。",
         "The strip cannot see Sessions by itself. Install the plugin/ directory from this repository first — see Install in the README.");

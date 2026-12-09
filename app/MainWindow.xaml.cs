@@ -1091,8 +1091,11 @@ public partial class MainWindow : Window
                 ? MakeSpinner(DotSize - 1, glyphColor)
                 : MakeDot(DotSize, Solid(glyphColor));
 
+            // A Session with no title yet is a fact, not an id to print: the strip
+            // showed half a GUID next to lanes that had names, which reads as
+            // breakage. Name the state instead.
             var title = string.IsNullOrWhiteSpace(session.Title)
-                ? (session.Id.Length > 8 ? "…" + session.Id[^6..] : session.Id)
+                ? Strings.Untitled
                 : session.Title;
 
             var label = new TextBlock
