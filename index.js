@@ -69,6 +69,12 @@ let lastPrune = 0
  */
 let sessionsService
 
+/**
+ * The workspace registry, which owns the archive list. Optional: a Harness
+ * without it keeps showing archived conversations, since nothing else knows.
+ */
+let workspaceService
+
 function post(path, body) {
   try {
     void fetch(ENDPOINT + path, {
@@ -197,11 +203,27 @@ function liveSessions() {
     }
     const list = service?.list?.()
     if (!Array.isArray(list)) return undefined
+    const archived = archivedSessionIds()
     const byId = new Map()
     for (const session of list) {
-      if (typeof session?.id === 'string') byId.set(session.id, session)
+      // An archived conversation still exists and still answers list(); the
+      // Harness hides it from every view instead of deleting it. Treat it as
+      // gone so the light goes away with it.
+      if (typeof session?.id === 'string' && !archived?.has(session.id)) byId.set(session.id, session)
     }
     return byId
+  } catch {
+    return undefined
+  }
+}
+
+/** Session ids the Harness has archived, or undefined when the registry is unavailable. */
+function archivedSessionIds() {
+  try {
+    const registry = workspaceService ?? ctxRef?.get?.('workspaceRegistry') ?? ctxRef?.workspaceRegistry
+    const ids = registry?.archivedSessionIds
+    if (!Array.isArray(ids)) return undefined
+    return new Set(ids)
   } catch {
     return undefined
   }
@@ -519,6 +541,16 @@ export function apply(ctx) {
     sessionsService = undefined
   }
 
+  // Optional injection too: without the workspace registry archived Sessions
+  // cannot be told apart from ordinary ones.
+  try {
+    ctx.inject(['workspaceRegistry'], (live) => {
+      workspaceService = live.workspaceRegistry
+    })
+  } catch {
+    workspaceService = undefined
+  }
+
   post('/host-ready', { pid: process.pid, node: process.version })
 
   // Wait a moment so a DSH start is not competing with an exe launch for the
@@ -661,4 +693,3 @@ export function apply(ctx) {
     dirty = true
   })
 }
-

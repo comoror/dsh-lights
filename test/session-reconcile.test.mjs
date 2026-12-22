@@ -25,11 +25,15 @@ const handlers = new Map()
 const disposers = []
 
 // What the Harness would answer: one quiet conversation that has never spoken to
-// this plugin, and one more that will be dropped partway through.
+// this plugin, one that will be dropped partway through, and one archived
+// conversation that the Harness still lists.
 let listed = [
   { id: 'session-quiet', title: '安静的会话', meta: { blank: false } },
   { id: 'session-dropped', title: '会被删掉的会话', meta: { blank: false } },
+  { id: 'session-archived', title: '已归档的会话', meta: { blank: false } },
 ]
+
+let archived = ['session-archived']
 
 const ctx = {
   effect(fn) {
@@ -41,7 +45,14 @@ const ctx = {
     handlers.get(event).push(handler)
   },
   inject(services, callback) {
-    if (services.includes('sessions')) callback({ sessions: { list: () => listed } })
+    const provided = {}
+    if (services.includes('sessions')) provided.sessions = { list: () => listed }
+    if (services.includes('workspaceRegistry')) {
+      provided.workspaceRegistry = {
+        get archivedSessionIds() { return archived },
+      }
+    }
+    callback(provided)
   },
   sessionProjections: {
     snapshot: (session) => ({ values: { sessionListMetadata: session?.meta } }),
@@ -80,6 +91,32 @@ assert.equal(
   `an adopted Session must carry its title, not its id: ${JSON.stringify(quiet)}`,
 )
 assert.ok(ids().includes('session-dropped'), `both listed Sessions belong: ${ids().join(', ')}`)
+assert.ok(
+  !ids().includes('session-archived'),
+  `an archived Session must not get a light while it is archived: ${ids().join(', ')}`,
+)
+
+// Unarchived: the Harness lists it again and the lane comes back.
+archived = []
+skew += 4000
+await drive()
+const restored = posts.at(-1)?.sessions?.find((session) => session.id === 'session-archived')
+assert.ok(restored, `unarchiving a Session must bring its light back: ${ids().join(', ')}`)
+assert.equal(
+  restored?.title,
+  '已归档的会话',
+  `a lane restored from archive must carry its title: ${JSON.stringify(restored)}`,
+)
+
+// Archived again: the lane leaves, even though the Harness still lists it.
+archived = ['session-archived']
+skew += 4000
+await drive()
+assert.ok(
+  !ids().includes('session-archived'),
+  `archiving a Session must remove its light: ${ids().join(', ')}`,
+)
+archived = []
 
 // Long past every old retention window, the quiet lanes are still there because
 // the Harness still lists them.
