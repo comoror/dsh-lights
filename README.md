@@ -4,11 +4,13 @@
 
 [![Listed on dsh-plugin.org](https://dsh-plugin.org/badges/listed.svg)](https://dsh-plugin.org/plugins/comoror/dsh-lights)
 
+## 简介
+
 一条置顶的状态灯条，给 [DeepSeek Harness](https://github.com/deepseek-ai/dsh) 用：**一个会话一盏灯**，不用打开窗口就能看到谁在跑、谁在等你、什么刚刚结束。
 
 [![灯条是独立的全局置顶窗口：每个会话一盏灯](docs/screenshot.png)](docs/screenshot.png)
 
-*实际效果：灯条是独立的窗口，全局置顶于所有应用之上，每个会话一盏灯——灰灯是安静中的会话，绿灯表示回合已结束、你还没看（点击图片查看原图）。*
+*实际效果：灯条是独立的窗口，全局置顶于所有应用之上，每个会话一盏灯——转圈表示正在运行，灰灯是安静中的会话，绿灯表示回合已结束、你还没看（点击图片查看原图）。*
 
 ![DSH Lights](docs/cover.png)
 
