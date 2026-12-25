@@ -28,6 +28,27 @@ internal static class Strings
     public static string MenuResetPosition => T("回到顶部居中", "Center at top");
     public static string MenuAutostart => T("开机自启", "Start with Windows");
     public static string MenuSound => T("提示音", "Sound");
+    public static string MenuDoneSound => T("完成提示音", "Finished sound");
+    public static string MenuSoundDefault => T("默认（tada）", "Default (tada)");
+    public static string MenuSoundRingtones => T("Windows 铃声", "Windows ringtones");
+    public static string MenuSoundCues => T("轻提示音", "Light cues");
+    public static string MenuSoundCustom => T("自定义音频文件…", "Custom audio file…");
+    public static string MenuSoundCustomSelected(string name) =>
+        T($"自定义：{name}", $"Custom: {name}");
+    public static string MenuSoundPreview => T("试听", "Preview");
+    public static string SoundChimes => T("风铃（chimes）", "Chimes (chimes)");
+    public static string SoundNotify => T("通知（notify）", "Notify (notify)");
+    public static string SoundDing => T("叮（ding）", "Ding (ding)");
+    public static string CustomSoundDialogTitle => T("选择完成提示音", "Choose the finished cue");
+    public static string CustomSoundDialogFilter => T(
+        "音频文件 (*.wav;*.mp3)|*.wav;*.mp3|WAV 文件 (*.wav)|*.wav|MP3 文件 (*.mp3)|*.mp3",
+        "Audio files (*.wav;*.mp3)|*.wav;*.mp3|WAV files (*.wav)|*.wav|MP3 files (*.mp3)|*.mp3");
+    public static string DoneSoundTooltip => T(
+        "只改变回合结束时的提示音；等待和错误仍用原来的声音。",
+        "Changes only the cue played when a turn finishes; waiting and error keep their existing cues.");
+    public static string CustomSoundTooltip => T(
+        "选择自己的 WAV 或 MP3 文件。",
+        "Choose your own WAV or MP3 file.");
     public static string MenuCheckOnStart => T("启动时检查更新", "Check for updates on start");
     public static string MenuCheck => T("检查更新", "Check for updates");
     public static string MenuChecking => T("检查更新（查询中…）", "Checking for updates…");

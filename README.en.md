@@ -75,18 +75,27 @@ Prefer to run it yourself? Take `dsh-lights-<version>.exe` from [Releases](https
 |---|---|
 | Click a light | raise DSH, open that Session, grey the row |
 | Drag the whale + `DSH` block | move the strip; the position is remembered |
-| Right-click anywhere | center at top / start with Windows / sound / check for updates on start / check for updates / quit |
-| Cue on `done` / `waiting` / `error` | **off by default**; enable from the right-click menu |
+| Right-click anywhere | center at top / start with Windows / sound / finished sound / check for updates on start / check for updates / quit |
+| Cue on `done` / `waiting` / `error` | **off by default**; enable from the right-click menu. The `done` cue can use its own ringtone |
 
 The interface follows the Windows display language (English or Chinese); `DSH_LIGHTS_LANG=en` or `=zh` forces one.
 
 ### Sounds
 
-Silent by default: a fresh install makes no noise, and the right-click menu item (it reads `提示音：开` / `提示音：关`) opts in. The preference is stored in `%LOCALAPPDATA%\dsh-lights\sound.txt`.
+Silent by default: a fresh install makes no noise, and the `Sound` checkbox in the right-click menu opts in. The preference is stored in `%LOCALAPPDATA%\dsh-lights\sound.txt`.
+
+`Finished sound` changes only the cue played when a turn finishes (`done`); waiting and error keep their existing cues. You can choose:
+
+- `Default (tada)`
+- `Windows ringtones`: `Ring01` – `Ring10`
+- `Light cues`: `chimes`, `notify`, `ding`
+- `Custom audio file…`: your own WAV or MP3
+
+Choosing a sound previews it immediately, and `Preview` plays it again. The choice is saved in `%LOCALAPPDATA%\dsh-lights\done-sound.txt`.
 
 | Transition | Cue | Fallback if the WAV is missing |
 |---|---|---|
-| → `done` | `%WINDIR%\Media\tada.wav` | synthesised 587 Hz ping |
+| → `done` | `%WINDIR%\Media\tada.wav` by default, or any ringtone chosen under Finished sound | synthesised 587 Hz ping |
 | → `waiting` | `%WINDIR%\Media\Windows Exclamation.wav` | synthesised 660→990 Hz |
 | → `error` | `%WINDIR%\Media\Windows Critical Stop.wav` | synthesised 520→392→294 Hz |
 
@@ -94,7 +103,7 @@ Windows cues are referenced at runtime, not bundled: no Microsoft audio ships in
 
 Cues are debounced to one per 2 seconds, so several lanes finishing together do not become a machine gun.
 
-State lives in `%LOCALAPPDATA%\dsh-lights\` (`window.txt`, `sound.txt`). Deleting it is the same as resetting the position.
+State lives in `%LOCALAPPDATA%\dsh-lights\` (`window.txt`, `sound.txt`, `done-sound.txt`). Deleting it is the same as resetting the position.
 
 ## Build
 

@@ -70,6 +70,12 @@ public partial class MainWindow : Window
     private long _nextSeen;
     private bool _soundEnabled;
     private DateTime _lastSoundAt = DateTime.MinValue;
+    private string _doneSoundId = DoneSound.DefaultId;
+    private string? _doneSoundPath;
+    private string _lastSoundPlayed = "";
+    private readonly Dictionary<string, MenuItem> _doneSoundChoiceItems = new();
+    private MenuItem? _customDoneSoundItem;
+    private static MediaPlayer? _mediaPlayer;
     private bool _updateCheckEnabled;
     /// <summary>True when the DSH plugin started this process and owns updates.</summary>
     private bool _managed;
@@ -162,6 +168,7 @@ public partial class MainWindow : Window
             await CheckForUpdatesAsync(manual: false);
         };
         _soundEnabled = LoadSound();
+        (_doneSoundId, _doneSoundPath) = DoneSound.Load();
         // Launched by the DSH plugin: that half owns the binary and its updates,
         // so a self-update here would fork the installation into two copies.
         _managed = Environment.GetCommandLineArgs()
@@ -206,11 +213,19 @@ public partial class MainWindow : Window
     /// One distinct cue per meaningful transition. The tones are synthesised
     /// instead of delegated to MessageBeep on purpose: system sound schemes
     /// frequently map several events to the same WAV, and "finished" sounding
-    /// exactly like "needs your decision" defeats the point.
+    /// exactly like "needs your decision" defeats the point. The finished cue
+    /// is selectable; waiting and error keep their fixed Windows cues.
     /// </summary>
     private void ConsiderSound(string previous, string current)
     {
         if (!_soundEnabled) return;
+
+        if (current == "done" && previous is "running" or "waiting")
+        {
+            if (!ClaimSoundSlot(previous, current)) return;
+            PlayDoneSoundCore(preview: false);
+            return;
+        }
 
         string? file;
         (int Frequency, int Milliseconds)[] fallback;
@@ -229,12 +244,6 @@ public partial class MainWindow : Window
                 file = MediaPath("Windows Critical Stop.wav");
                 fallback = [(520, 90), (392, 90), (294, 120)];
                 break;
-            case "done" when previous is "running" or "waiting":
-                // "tada" is the one Windows cue that reads as "that is done".
-                file = MediaPath("tada.wav");
-                fallback = [(587, 130)];
-                gain = 0.60;
-                break;
             default:
                 return;
         }
@@ -242,17 +251,55 @@ public partial class MainWindow : Window
         // Trimmed or non-standard Windows: fall back to the synthesised cue.
         if (!System.IO.File.Exists(file)) file = null;
 
-        // Several lanes finishing together must not become a machine gun.
-        if ((DateTime.UtcNow - _lastSoundAt).TotalSeconds < 2)
-        {
-            LogFocus($"sound {previous}->{current} suppressed (debounce)");
-            return;
-        }
-        _lastSoundAt = DateTime.UtcNow;
+        if (!ClaimSoundSlot(previous, current)) return;
 
         LogFocus($"sound {previous}->{current} play={(file is null ? "tone" : System.IO.Path.GetFileName(file))}");
         if (file is not null) PlayWaveFile(file);
         else PlayTones(fallback, gain);
+    }
+
+    /// <summary>Several lanes finishing together must not become a machine gun.</summary>
+    private bool ClaimSoundSlot(string previous, string current)
+    {
+        if ((DateTime.UtcNow - _lastSoundAt).TotalSeconds < 2)
+        {
+            LogFocus($"sound {previous}->{current} suppressed (debounce)");
+            return false;
+        }
+        _lastSoundAt = DateTime.UtcNow;
+        return true;
+    }
+
+    private void PlayDoneSoundCore(bool preview)
+    {
+        var requested = _doneSoundId == DoneSound.CustomId
+            ? _doneSoundPath ?? DoneSound.CustomId
+            : _doneSoundId;
+        var path = DoneSound.ResolvePath(_doneSoundId, _doneSoundPath);
+        var actual = path is null ? "tone" : System.IO.Path.GetFileName(path);
+
+        // A custom file or a preset can disappear between runs. Fall back to the
+        // old tada cue before falling all the way back to a synthesised tone.
+        if (path is null && _doneSoundId != DoneSound.DefaultId)
+        {
+            path = DoneSound.ResolvePath(DoneSound.DefaultId, null);
+            if (path is not null) actual = $"{System.IO.Path.GetFileName(path)} (fallback)";
+        }
+
+        _lastSoundPlayed = actual;
+        LogFocus($"sound done{(preview ? " preview" : "")} play={actual} choice={requested}");
+        if (path is not null) PlayAudioFile(path);
+        else PlayTones([(587, 130)], 0.60);
+    }
+
+    private void PlayAudioFile(string path)
+    {
+        if (System.IO.Path.GetExtension(path).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+        {
+            PlayWaveFile(path);
+            return;
+        }
+        PlayMediaFile(path);
     }
 
     private static string MediaPath(string name) => System.IO.Path.Combine(
@@ -267,6 +314,40 @@ public partial class MainWindow : Window
         catch
         {
             // No audio device: silence beats a crash.
+        }
+    }
+
+    private static void PlayMediaFile(string path)
+    {
+        // The HTTP snapshot thread is an MTA background thread. MediaPlayer is
+        // a WPF DispatcherObject, so create and drive it on the UI thread or a
+        // custom MP3 would silently fail only for real Session transitions.
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            dispatcher.BeginInvoke(new Action(() => PlayMediaFileOnDispatcher(path)));
+            return;
+        }
+        PlayMediaFileOnDispatcher(path);
+    }
+
+    private static void PlayMediaFileOnDispatcher(string path)
+    {
+        try
+        {
+            _mediaPlayer?.Stop();
+            _mediaPlayer?.Close();
+            _mediaPlayer = new MediaPlayer { Volume = 0.85 };
+            _mediaPlayer.MediaOpened += (_, _) =>
+                LogFocus($"sound media opened {System.IO.Path.GetFileName(path)}");
+            _mediaPlayer.MediaFailed += (_, args) =>
+                LogFocus($"sound media failed {System.IO.Path.GetFileName(path)} {args.ErrorException?.Message}");
+            _mediaPlayer.Open(new Uri(System.IO.Path.GetFullPath(path), UriKind.Absolute));
+            _mediaPlayer.Play();
+        }
+        catch
+        {
+            // Missing codec or audio device: silence beats a crash.
         }
     }
 
@@ -829,6 +910,7 @@ public partial class MainWindow : Window
             SaveSound();
         };
         menu.Items.Add(sound);
+        menu.Items.Add(BuildDoneSoundMenu());
 
         // Managed mode has no update items at all: the plugin that started this
         // process keeps the binary current, and offering a second update path
@@ -865,6 +947,124 @@ public partial class MainWindow : Window
             Application.Current.Shutdown();
         }));
         return menu;
+    }
+
+    private MenuItem BuildDoneSoundMenu()
+    {
+        var root = new MenuItem
+        {
+            Header = Strings.MenuDoneSound,
+            ToolTip = Strings.DoneSoundTooltip,
+        };
+        _doneSoundChoiceItems.Clear();
+
+        void AddChoice(ItemsControl parent, string id, string header)
+        {
+            var item = new MenuItem
+            {
+                Header = header,
+                IsCheckable = true,
+                IsChecked = _doneSoundId == id,
+            };
+            item.Click += (_, _) => SelectDoneSound(id);
+            _doneSoundChoiceItems[id] = item;
+            parent.Items.Add(item);
+        }
+
+        AddChoice(root, DoneSound.DefaultId, Strings.MenuSoundDefault);
+        root.Items.Add(new Separator());
+
+        var ringtones = new MenuItem { Header = Strings.MenuSoundRingtones };
+        foreach (var option in DoneSound.Ringtones)
+            AddChoice(ringtones, option.Id, DoneSound.Label(option.Id));
+        root.Items.Add(ringtones);
+
+        var cues = new MenuItem { Header = Strings.MenuSoundCues };
+        foreach (var option in DoneSound.Cues)
+            AddChoice(cues, option.Id, DoneSound.Label(option.Id));
+        root.Items.Add(cues);
+
+        root.Items.Add(new Separator());
+        _customDoneSoundItem = new MenuItem
+        {
+            Header = CustomDoneSoundHeader(),
+            ToolTip = Strings.CustomSoundTooltip,
+            IsCheckable = true,
+            IsChecked = _doneSoundId == DoneSound.CustomId && _doneSoundPath is not null,
+        };
+        _customDoneSoundItem.Click += (_, _) => ChooseCustomDoneSound();
+        root.Items.Add(_customDoneSoundItem);
+
+        root.Items.Add(new Separator());
+        root.Items.Add(Item(Strings.MenuSoundPreview, () => PlayDoneSoundCore(preview: true)));
+        return root;
+    }
+
+    private void SelectDoneSound(string id)
+    {
+        if (id != DoneSound.DefaultId && !DoneSound.IsPreset(id)) return;
+        _doneSoundId = id;
+        _doneSoundPath = null;
+        DoneSound.Save(_doneSoundId, _doneSoundPath);
+        RefreshDoneSoundMenu();
+        PlayDoneSoundCore(preview: true);
+    }
+
+    private void ChooseCustomDoneSound()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = Strings.CustomSoundDialogTitle,
+            Filter = Strings.CustomSoundDialogFilter,
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+        if (!string.IsNullOrWhiteSpace(_doneSoundPath))
+        {
+            try
+            {
+                var folder = System.IO.Path.GetDirectoryName(_doneSoundPath);
+                if (!string.IsNullOrWhiteSpace(folder) && System.IO.Directory.Exists(folder))
+                    dialog.InitialDirectory = folder;
+            }
+            catch
+            {
+                // The picker still works without a remembered folder.
+            }
+        }
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            RefreshDoneSoundMenu();
+            return;
+        }
+
+        _doneSoundId = DoneSound.CustomId;
+        _doneSoundPath = dialog.FileName;
+        DoneSound.Save(_doneSoundId, _doneSoundPath);
+        RefreshDoneSoundMenu();
+        PlayDoneSoundCore(preview: true);
+    }
+
+    private void RefreshDoneSoundMenu()
+    {
+        foreach (var pair in _doneSoundChoiceItems)
+            pair.Value.IsChecked = pair.Key == _doneSoundId;
+
+        if (_customDoneSoundItem is not null)
+        {
+            _customDoneSoundItem.Header = CustomDoneSoundHeader();
+            _customDoneSoundItem.IsChecked = _doneSoundId == DoneSound.CustomId && _doneSoundPath is not null;
+        }
+    }
+
+    private string CustomDoneSoundHeader()
+    {
+        if (_doneSoundId != DoneSound.CustomId || string.IsNullOrWhiteSpace(_doneSoundPath))
+            return Strings.MenuSoundCustom;
+        var name = System.IO.Path.GetFileName(_doneSoundPath);
+        if (name.Length > 36) name = name[..33] + "…";
+        return Strings.MenuSoundCustomSelected(name);
     }
 
     private static MenuItem Item(string header, Action action)
@@ -1805,6 +2005,13 @@ public partial class MainWindow : Window
                 // The plugin needs the pid to reap a build that will not quit.
                 pid = Environment.ProcessId,
                 update = _updateSummary,
+                sound = new
+                {
+                    enabled = _soundEnabled,
+                    done = _doneSoundId,
+                    custom = _doneSoundPath,
+                    lastPlayed = _lastSoundPlayed,
+                },
                 connected = _lastPush != DateTime.MinValue && (DateTime.UtcNow - _lastPush).TotalSeconds < 6,
                 order = OrderedSessions().Select(session => session.Id).ToList(),
                 sessions,
