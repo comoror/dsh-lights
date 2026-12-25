@@ -30,22 +30,27 @@ internal static class Strings
     public static string MenuSound => T("提示音", "Sound");
     public static string MenuDoneSound => T("完成提示音", "Finished sound");
     public static string MenuSoundDefault => T("默认（tada）", "Default (tada)");
-    public static string MenuSoundRingtones => T("Windows 铃声", "Windows ringtones");
-    public static string MenuSoundCues => T("轻提示音", "Light cues");
+    public static string MenuSoundShortCues => T("短提示音", "Short cues");
     public static string MenuSoundCustom => T("自定义音频文件…", "Custom audio file…");
     public static string MenuSoundCustomSelected(string name) =>
         T($"自定义：{name}", $"Custom: {name}");
     public static string MenuSoundPreview => T("试听", "Preview");
-    public static string SoundChimes => T("风铃（chimes）", "Chimes (chimes)");
-    public static string SoundNotify => T("通知（notify）", "Notify (notify)");
-    public static string SoundDing => T("叮（ding）", "Ding (ding)");
+    public static string SoundMenuCommand => T("轻点（0.2 秒）", "Light tap (0.2s)");
+    public static string SoundDing => T("叮（0.4 秒）", "Ding (0.4s)");
+    public static string SoundDefaultShort => T("默认短音（0.4 秒）", "Default short (0.4s)");
+    public static string SoundChord => T("和弦（0.7 秒）", "Chord (0.7s)");
+    public static string SoundRestore => T("恢复提示（0.9 秒）", "Restore cue (0.9s)");
+    public static string SoundBalloon => T("气泡（1.0 秒）", "Balloon (1.0s)");
+    public static string SoundChimes => T("风铃（1.2 秒）", "Chimes (1.2s)");
+    public static string SoundNotify => T("通知（1.3 秒）", "Notify (1.3s)");
+    public static string SoundNotifySystem => T("系统通知（1.3 秒）", "System notify (1.3s)");
     public static string CustomSoundDialogTitle => T("选择完成提示音", "Choose the finished cue");
     public static string CustomSoundDialogFilter => T(
         "音频文件 (*.wav;*.mp3)|*.wav;*.mp3|WAV 文件 (*.wav)|*.wav|MP3 文件 (*.mp3)|*.mp3",
         "Audio files (*.wav;*.mp3)|*.wav;*.mp3|WAV files (*.wav)|*.wav|MP3 files (*.mp3)|*.mp3");
     public static string DoneSoundTooltip => T(
-        "只改变回合结束时的提示音；等待和错误仍用原来的声音。",
-        "Changes only the cue played when a turn finishes; waiting and error keep their existing cues.");
+        "只改变回合结束时的提示音；等待和错误仍用原来的声音。可选默认 tada、短提示音或自定义音频。",
+        "Changes only the cue played when a turn finishes; waiting and error keep their existing cues. Choose tada, a short cue, or custom audio.");
     public static string CustomSoundTooltip => T(
         "选择自己的 WAV 或 MP3 文件。",
         "Choose your own WAV or MP3 file.");

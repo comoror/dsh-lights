@@ -974,15 +974,10 @@ public partial class MainWindow : Window
         AddChoice(root, DoneSound.DefaultId, Strings.MenuSoundDefault);
         root.Items.Add(new Separator());
 
-        var ringtones = new MenuItem { Header = Strings.MenuSoundRingtones };
-        foreach (var option in DoneSound.Ringtones)
-            AddChoice(ringtones, option.Id, DoneSound.Label(option.Id));
-        root.Items.Add(ringtones);
-
-        var cues = new MenuItem { Header = Strings.MenuSoundCues };
-        foreach (var option in DoneSound.Cues)
-            AddChoice(cues, option.Id, DoneSound.Label(option.Id));
-        root.Items.Add(cues);
+        var shortCues = new MenuItem { Header = Strings.MenuSoundShortCues };
+        foreach (var option in DoneSound.ShortCues)
+            AddChoice(shortCues, option.Id, DoneSound.Label(option.Id));
+        root.Items.Add(shortCues);
 
         root.Items.Add(new Separator());
         _customDoneSoundItem = new MenuItem

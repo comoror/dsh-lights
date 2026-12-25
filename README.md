@@ -76,7 +76,7 @@ plugin_manager action=install_bundle target=<本仓库的绝对路径>
 | 单击一盏灯 | 把 DSH 提到前台、打开该会话、这一行变灰 |
 | 按住鲸鱼 + `DSH` 区域拖动 | 移动灯条，位置会记住 |
 | 右键任意位置 | 回到顶部居中 / 开机自启 / 提示音 / 完成提示音 / 启动时检查更新 / 检查更新 / 退出 DSH Lights |
-| `done` / `waiting` / `error` 时的提示音 | **默认关闭**，在右键菜单里开启；`done` 的声音可单独换铃声 |
+| `done` / `waiting` / `error` 时的提示音 | **默认关闭**，在右键菜单里开启；`done` 的声音可单独换短提示音 |
 
 界面语言跟随 Windows 显示语言（中文 / 英文），也可以用环境变量 `DSH_LIGHTS_LANG=zh` 或 `=en` 强制。
 
@@ -87,15 +87,14 @@ plugin_manager action=install_bundle target=<本仓库的绝对路径>
 `完成提示音` 只改变回合结束（`done`）时的声音，等待和错误仍用原来的固定声音。里面可以选：
 
 - `默认（tada）`
-- `Windows 铃声`：`Ring01` ～ `Ring10`
-- `轻提示音`：`chimes`、`notify`、`ding`
+- `短提示音`：轻点（0.2 秒）、叮（0.4 秒）、默认短音（0.4 秒）、和弦（0.7 秒）、恢复提示（0.9 秒）、气泡（1.0 秒）、风铃（1.2 秒）、通知（1.3 秒）、系统通知（1.3 秒）
 - `自定义音频文件…`：自己的 WAV 或 MP3
 
-选择时会立即试听，`试听` 可以重放。选择保存在 `%LOCALAPPDATA%\dsh-lights\done-sound.txt`。
+选择时会立即试听，`试听` 可以重放。选择保存在 `%LOCALAPPDATA%\dsh-lights\done-sound.txt`。原来的 `Windows 铃声` 已移除；之前选过 `Ring01` ～ `Ring10` 的，会自动迁到「叮（0.4 秒）」。
 
 | 状态变化 | 声音 | 系统缺少对应 WAV 时 |
 |---|---|---|
-| → `done` | 默认 `%WINDIR%\Media\tada.wav`，可在「完成提示音」里换成其他铃声 | 合成的 587 Hz 短音 |
+| → `done` | 默认 `%WINDIR%\Media\tada.wav`，可在「完成提示音」里换成其他短提示音 | 合成的 587 Hz 短音 |
 | → `waiting` | `%WINDIR%\Media\Windows Exclamation.wav` | 合成的 660→990 Hz 双音 |
 | → `error` | `%WINDIR%\Media\Windows Critical Stop.wav` | 合成的 520→392→294 Hz 三音 |
 

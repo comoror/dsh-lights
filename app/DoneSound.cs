@@ -2,7 +2,7 @@ using System.IO;
 
 namespace DshLights;
 
-internal sealed record DoneSoundOption(string Id, string FileName);
+internal sealed record DoneSoundOption(string Id, string FileName, double Seconds);
 
 /// <summary>
 /// The finished cue is user-selectable. Waiting and error deliberately keep
@@ -12,26 +12,21 @@ internal static class DoneSound
 {
     public const string DefaultId = "default";
     public const string CustomId = "custom";
+    public const string DefaultShortCueId = "ding";
 
-    public static readonly DoneSoundOption[] Ringtones =
+    // Kept deliberately short: these are notification cues, not phone calls.
+    // Seconds is the measured duration of the Windows WAV and is shown in the menu.
+    public static readonly DoneSoundOption[] ShortCues =
     [
-        new("ring01", "Ring01.wav"),
-        new("ring02", "Ring02.wav"),
-        new("ring03", "Ring03.wav"),
-        new("ring04", "Ring04.wav"),
-        new("ring05", "Ring05.wav"),
-        new("ring06", "Ring06.wav"),
-        new("ring07", "Ring07.wav"),
-        new("ring08", "Ring08.wav"),
-        new("ring09", "Ring09.wav"),
-        new("ring10", "Ring10.wav"),
-    ];
-
-    public static readonly DoneSoundOption[] Cues =
-    [
-        new("chimes", "chimes.wav"),
-        new("notify", "notify.wav"),
-        new("ding", "ding.wav"),
+        new("menu-command", "Windows Menu Command.wav", 0.15),
+        new("ding", "ding.wav", 0.40),
+        new("default-short", "Windows Default.wav", 0.41),
+        new("chord", "chord.wav", 0.65),
+        new("restore", "Windows Restore.wav", 0.88),
+        new("balloon", "Windows Balloon.wav", 1.01),
+        new("chimes", "chimes.wav", 1.23),
+        new("notify", "notify.wav", 1.29),
+        new("notify-system", "Windows Notify System Generic.wav", 1.29),
     ];
 
     public static string StateDir => Path.Combine(
@@ -45,16 +40,28 @@ internal static class DoneSound
     public static bool IsPreset(string id) => Find(id) is not null;
 
     public static DoneSoundOption? Find(string id) =>
-        Ringtones.FirstOrDefault(option => option.Id == id)
-        ?? Cues.FirstOrDefault(option => option.Id == id);
+        ShortCues.FirstOrDefault(option => option.Id == id);
 
     public static string Label(string id) => id switch
     {
+        "menu-command" => Strings.SoundMenuCommand,
         "chimes" => Strings.SoundChimes,
         "notify" => Strings.SoundNotify,
         "ding" => Strings.SoundDing,
-        _ => Find(id) is { } option ? Path.GetFileNameWithoutExtension(option.FileName) : id,
+        "default-short" => Strings.SoundDefaultShort,
+        "chord" => Strings.SoundChord,
+        "restore" => Strings.SoundRestore,
+        "balloon" => Strings.SoundBalloon,
+        "notify-system" => Strings.SoundNotifySystem,
+        _ => Find(id) is { } option
+            ? $"{Path.GetFileNameWithoutExtension(option.FileName)}（{option.Seconds:0.0}s）"
+            : id,
     };
+
+    private static bool IsLegacyRingtone(string id) =>
+        id.Length == 6
+        && id.StartsWith("ring", StringComparison.OrdinalIgnoreCase)
+        && id[4..].All(char.IsAsciiDigit);
 
     public static (string Id, string? CustomPath) Load()
     {
@@ -73,6 +80,15 @@ internal static class DoneSound
             }
 
             if (IsPreset(text)) return (text, null);
+
+            // Windows Ring01-Ring10 ran for 3.5-13 seconds. Migrate anyone who
+            // chose one to the shortest ordinary cue instead of silently
+            // falling back to tada.
+            if (IsLegacyRingtone(text))
+            {
+                Save(DefaultShortCueId, null);
+                return (DefaultShortCueId, null);
+            }
         }
         catch
         {
