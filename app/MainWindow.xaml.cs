@@ -96,6 +96,7 @@ public partial class MainWindow : Window
     private int _clicks;
     private string _focusTrace = "";
     private IntPtr _selfHandle;
+    private DispatcherTimer? _foregroundCheckTimer;
 
     private readonly TcpListener? _listener;
     private readonly DispatcherTimer _timer;
@@ -1446,6 +1447,20 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out WindowRect rect);
     [StructLayout(LayoutKind.Sequential)]
     private struct WindowRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool GetWindowPlacement(IntPtr hWnd, ref WindowPlacement placement);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPoint { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement
+    {
+        public int Length;
+        public int Flags;
+        public int ShowCmd;
+        public WindowPoint MinPosition;
+        public WindowPoint MaxPosition;
+        public WindowRect NormalPosition;
+    }
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr param);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int command);
@@ -1461,6 +1476,8 @@ public partial class MainWindow : Window
     private const uint SndNoDefault = 0x0002;
     private const uint SndFilename = 0x00020000;
     private const int SwRestore = 9;
+    private const int SwMaximize = 3;
+    private const uint WpfRestoreToMaximized = 0x0002;
     private const uint WmSysCommand = 0x0112;
     private static readonly IntPtr ScRestore = new(0xF120);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -1565,7 +1582,9 @@ public partial class MainWindow : Window
     private void FocusDsh()
     {
         var handle = _dshHwnd;
-        _focusTrace = $"want={handle.ToInt64()} valid={IsWindow(handle)} fg0={GetForegroundWindow().ToInt64()}";
+        var wasMaximized = ShouldReturnMaximized(handle);
+        _focusTrace = $"want={handle.ToInt64()} valid={IsWindow(handle)} fg0={GetForegroundWindow().ToInt64()}"
+            + $" zoomed0={IsZoomed(handle)} iconic0={IsIconic(handle)} returnMaximized={wasMaximized}";
         if (handle == IntPtr.Zero || !IsWindow(handle)) return;
 
         // Restoring another process's minimised window must go through the async
@@ -1580,7 +1599,12 @@ public partial class MainWindow : Window
             }
             if (IsIconic(handle))
             {
-                ShowWindow(handle, SwRestore);
+                // SW_RESTORE is correct for a normal window, but it unmaximizes a
+                // window that was maximized before it was minimized. The asynchronous
+                // restore above can land between these checks, leaving IsIconic true
+                // for a moment; the old unconditional SW_RESTORE then undid the
+                // maximize the user had just asked us to preserve.
+                ShowWindow(handle, wasMaximized ? SwMaximize : SwRestore);
             }
             _focusTrace += $" restore={!IsIconic(handle)}";
         }
@@ -1595,7 +1619,8 @@ public partial class MainWindow : Window
         if (Raised(handle))
         {
             _focusTrace += " plain=ok";
-            ScheduleForegroundCheck();
+            RestoreMaximizedIfLost(handle, wasMaximized);
+            ScheduleForegroundCheck(wasMaximized);
             return;
         }
         _focusTrace += " plain=no";
@@ -1615,7 +1640,8 @@ public partial class MainWindow : Window
             if (Raised(handle))
             {
                 _focusTrace += " handoff=ok";
-                ScheduleForegroundCheck();
+                RestoreMaximizedIfLost(handle, wasMaximized);
+                ScheduleForegroundCheck(wasMaximized);
                 return;
             }
 
@@ -1624,13 +1650,15 @@ public partial class MainWindow : Window
             if (Raised(handle))
             {
                 _focusTrace += " alt=ok";
-                ScheduleForegroundCheck();
+                RestoreMaximizedIfLost(handle, wasMaximized);
+                ScheduleForegroundCheck(wasMaximized);
                 return;
             }
 
             SwitchToThisWindow(handle, true);
             _focusTrace += $" switch=no fg1={GetForegroundWindow().ToInt64()}";
-            ScheduleForegroundCheck();
+            RestoreMaximizedIfLost(handle, wasMaximized);
+            ScheduleForegroundCheck(wasMaximized);
         }
         finally
         {
@@ -1638,20 +1666,62 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// True when restoring the window must bring back its maximized form. IsZoomed
+    /// covers the visible state; WPF_RESTORETOMAXIMIZED covers a window that was
+    /// maximized and then minimized, where IsZoomed is false while it is iconic.
+    /// </summary>
+    private static bool ShouldReturnMaximized(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero || !IsWindow(handle)) return false;
+        if (IsZoomed(handle)) return true;
+
+        var placement = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
+        return GetWindowPlacement(handle, ref placement)
+            && (placement.Flags & WpfRestoreToMaximized) != 0;
+    }
+
+    /// <summary>
+    /// Some desktop shells call show()/restore() while opening the requested
+    /// Session, and a Windows SW_RESTORE on a maximized window drops it back to
+    /// its normal bounds. The click was an instruction to reveal DSH, not to
+    /// change its size, so put the maximize back if that happened.
+    /// </summary>
+    private static void RestoreMaximizedIfLost(IntPtr handle, bool wasMaximized)
+    {
+        if (!wasMaximized || handle == IntPtr.Zero || !IsWindow(handle)) return;
+        if (IsIconic(handle) || IsZoomed(handle)) return;
+        ShowWindow(handle, SwMaximize);
+    }
+
     /// <summary>Records where the foreground ended up, after the hand-off settled.</summary>
-    private void ScheduleForegroundCheck()
+    private void ScheduleForegroundCheck(bool wasMaximized)
     {
         var target = _dshHwnd;
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
-        timer.Tick += (_, _) =>
+        // /focus runs on the HTTP worker, which has no Dispatcher. Creating the
+        // timer directly there means the settled check never fires at all; marshal
+        // it onto the window's own Dispatcher so the diagnostic hook exercises the
+        // same path as a real click.
+        Dispatcher.BeginInvoke(new Action(() =>
         {
-            timer.Stop();
-            var foreground = GetForegroundWindow();
-            LogFocus($"settled fg={foreground.ToInt64()} target={target.ToInt64()}"
-                + $" targetVisible={IsWindowVisible(target)} targetIconic={IsIconic(target)}"
-                + $" targetRect={DescribeRect(target)} fgRect={DescribeRect(foreground)}");
-        };
-        timer.Start();
+            // Rapid clicks used to leave several independent 700 ms timers alive.
+            // An older timer could fire after a later click had already returned the
+            // window to its normal size and maximize it again from stale state.
+            _foregroundCheckTimer?.Stop();
+            _foregroundCheckTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+            _foregroundCheckTimer.Tick += (_, _) =>
+            {
+                _foregroundCheckTimer?.Stop();
+                _foregroundCheckTimer = null;
+                RestoreMaximizedIfLost(target, wasMaximized);
+                var foreground = GetForegroundWindow();
+                LogFocus($"settled fg={foreground.ToInt64()} target={target.ToInt64()}"
+                    + $" targetVisible={IsWindowVisible(target)} targetIconic={IsIconic(target)}"
+                    + $" targetZoomed={IsZoomed(target)} wasMaximized={wasMaximized}"
+                    + $" targetRect={DescribeRect(target)} fgRect={DescribeRect(foreground)}");
+            };
+            _foregroundCheckTimer.Start();
+        }));
     }
 
     private static string DescribeRect(IntPtr handle)
