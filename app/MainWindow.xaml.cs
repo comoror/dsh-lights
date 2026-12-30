@@ -12,6 +12,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -1646,9 +1647,6 @@ public partial class MainWindow : Window
         var maxWidth = Math.Max(120, SystemParameters.WorkArea.Width - reserved);
         Lights.MaxWidth = maxWidth;
         LightsScroller.MaxWidth = maxWidth;
-        var minimumLaneHeight = DotSize + 8;
-        Lights.MinHeight = minimumLaneHeight;
-        LightsScroller.MinHeight = minimumLaneHeight;
         LightsScroller.MaxHeight = Math.Max(DotSize * 2, SystemParameters.WorkArea.Height - 60);
     }
 
@@ -2378,6 +2376,31 @@ public partial class MainWindow : Window
             {
                 ok = true,
                 requestId = _openingRequestIds[target.Id],
+            });
+        }
+
+        if (method == "POST" && path == "/test-render"
+            && Environment.GetEnvironmentVariable("DSH_LIGHTS_TEST") == "1")
+        {
+            var preview = System.IO.Path.Combine(StateDir, "strip-preview.png");
+            UpdateLayout();
+            var bitmap = new RenderTargetBitmap(
+                Math.Max(1, (int)Math.Ceiling(Shell.ActualWidth)),
+                Math.Max(1, (int)Math.Ceiling(Shell.ActualHeight)),
+                96,
+                96,
+                PixelFormats.Pbgra32);
+            bitmap.Render(Shell);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            System.IO.Directory.CreateDirectory(StateDir);
+            using (var file = System.IO.File.Create(preview)) encoder.Save(file);
+            return JsonSerializer.Serialize(new
+            {
+                ok = true,
+                path = preview,
+                width = bitmap.PixelWidth,
+                height = bitmap.PixelHeight,
             });
         }
 
