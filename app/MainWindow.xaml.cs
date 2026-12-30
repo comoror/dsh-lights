@@ -1643,7 +1643,13 @@ public partial class MainWindow : Window
         if (brand < 60) brand = 100;
         var hint = Hint.ActualWidth + Hint.Margin.Left + Hint.Margin.Right;
         var reserved = PadH * 2 + brand + hint + 20;
-        Lights.MaxWidth = Math.Max(120, SystemParameters.WorkArea.Width - reserved);
+        var maxWidth = Math.Max(120, SystemParameters.WorkArea.Width - reserved);
+        Lights.MaxWidth = maxWidth;
+        LightsScroller.MaxWidth = maxWidth;
+        var minimumLaneHeight = DotSize + 8;
+        Lights.MinHeight = minimumLaneHeight;
+        LightsScroller.MinHeight = minimumLaneHeight;
+        LightsScroller.MaxHeight = Math.Max(DotSize * 2, SystemParameters.WorkArea.Height - 60);
     }
 
     // ----------------------------------------------------------- window chrome
@@ -2066,6 +2072,29 @@ public partial class MainWindow : Window
             ? value.GetString() ?? ""
             : "";
 
+    private void InvalidateDeliveredOpen(string reason)
+    {
+        if (_deliveredPending is not { } delivered) return;
+        var id = delivered.SessionId;
+        if (_openingRequestIds.TryGetValue(id, out var expected)
+            && expected == delivered.RequestId)
+        {
+            _openingKeys.Remove(id);
+            _openingUnreadKeys.Remove(id);
+            _openingRequestIds.Remove(id);
+        }
+        if (_pending is { } pending
+            && pending.SessionId == id
+            && pending.RequestId == delivered.RequestId)
+        {
+            _pending = _pendingQueue.Count > 0 ? _pendingQueue.Dequeue() : null;
+        }
+        _deliveredPending = null;
+        _lastAck = reason;
+        _signature = "";
+        SaveNotifications();
+    }
+
     private string Handle(string method, string path, string body)
     {
         if (method == "POST" && path == "/snapshot")
@@ -2200,6 +2229,11 @@ public partial class MainWindow : Window
                 var id = JsonString(document.RootElement, "sessionId");
                 var result = JsonString(document.RootElement, "result");
                 var requestId = JsonString(document.RootElement, "requestId");
+                if (id.Length == 0)
+                {
+                    InvalidateDeliveredOpen("malformed ack: missing session id");
+                    return "{\"ok\":true,\"ignored\":true}";
+                }
                 var hasCurrentRequest = _openingRequestIds.TryGetValue(id, out var expectedRequestId);
                 var legacyRequestMatches = requestId.Length == 0
                     && _deliveredPending is { } delivered
@@ -2278,7 +2312,7 @@ public partial class MainWindow : Window
             }
             catch
             {
-                // ignore malformed ack
+                InvalidateDeliveredOpen("malformed ack: invalid JSON");
             }
             return "{\"ok\":true}";
         }
@@ -2449,6 +2483,10 @@ public partial class MainWindow : Window
                     maxWidth = Lights.MaxWidth,
                     lightsWidth = Lights.ActualWidth,
                     lightsHeight = Lights.ActualHeight,
+                    viewportHeight = LightsScroller.ViewportHeight,
+                    extentHeight = LightsScroller.ExtentHeight,
+                    verticalOffset = LightsScroller.VerticalOffset,
+                    scrollMaxHeight = LightsScroller.MaxHeight,
                     windowWidth = ActualWidth,
                     windowHeight = ActualHeight,
                     workWidth = SystemParameters.WorkArea.Width,

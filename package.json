@@ -28,7 +28,7 @@
     "cordis.patch.yml"
   ],
   "scripts": {
-    "test": "node test/blank-session.test.mjs && node test/session-reconcile.test.mjs && node test/unread-retention.test.mjs && node test/client-ack.test.mjs"
+    "test": "node test/blank-session.test.mjs && node test/session-reconcile.test.mjs && node test/unread-retention.test.mjs && node test/client-ack.test.mjs && node test/strip-update.test.mjs"
   },
   "dsh": {
     "bundle": {

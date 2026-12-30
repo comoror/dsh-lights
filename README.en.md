@@ -104,6 +104,8 @@ Cues are debounced to one per 2 seconds, so several lanes finishing together do 
 
 State lives in `%LOCALAPPDATA%\dsh-lights\` (`window.txt`, `sound.txt`, `done-sound.txt`, `notifications.json`). Deleting `window.txt` only resets the position; deleting `notifications.json` clears local unread and acknowledgement state.
 
+If `notifications.json` is corrupt or temporarily unreadable, the strip still starts but never overwrites that file during the current run. When there are many unread lanes, the strip wraps and scrolls vertically within the work area instead of pushing lanes off the screen.
+
 ## Build
 
 ```powershell
@@ -127,7 +129,7 @@ The plugin's Session rules are testable without a Harness: the test drives the r
 npm test
 ```
 
-The tests cover blank Sessions, Harness reconciliation, unread notifications surviving long quiet periods, and the client echoing open-request ids. `blank-session.test.mjs` fails against the version that shipped a ghost light for a conversation nobody had prompted, which is the point of keeping it.
+The tests cover blank Sessions, Harness reconciliation, unread notifications surviving long quiet periods, the client echoing open-request ids, and stale update manifests never downgrading a newer local strip. `blank-session.test.mjs` fails against the version that shipped a ghost light for a conversation nobody had prompted, which is the point of keeping it.
 
 ## Protocol
 

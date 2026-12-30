@@ -106,6 +106,8 @@ Windows 的系统音是**运行时引用**，不打包进仓库，本仓库不�
 
 状态文件在 `%LOCALAPPDATA%\dsh-lights\`（`window.txt`、`sound.txt`、`done-sound.txt`、`notifications.json`）。删除 `window.txt` 只重置位置；删除 `notifications.json` 会清除本地未读和已读记录。
 
+如果 `notifications.json` 损坏或暂时无法读取，灯条仍能启动，但本次运行不会自动覆盖原文件。未读过多时，灯条会在工作区域内自动换行和纵向滚动，不会把右侧或下方的未读挤到屏幕外。
+
 ## 编译
 
 ```powershell
@@ -129,7 +131,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 npm test
 ```
 
-测试覆盖空白会话、Harness 会话同步、未读通知跨长时间安静仍保留，以及客户端回传打开请求编号的行为。`blank-session.test.mjs` 在「会留下幽灵灯」的那个版本上会失败——这正是保留它的理由。
+测试覆盖空白会话、Harness 会话同步、未读通知跨长时间安静仍保留、客户端回传打开请求编号，以及旧更新清单不得降级本地新版灯条的行为。`blank-session.test.mjs` 在「会留下幽灵灯」的那个版本上会失败——这正是保留它的理由。
 
 ## 接口
 

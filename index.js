@@ -426,6 +426,26 @@ function isNewer(candidate, reference) {
   return false
 }
 
+/**
+ * Decides whether to keep, start, replace, or download the strip. A stale remote
+ * manifest is never allowed to replace a newer local build, even when an older
+ * executable from that directory is currently running.
+ */
+export function stripUpdatePlan({ runningVersion = '', localVersion = '', localExists = false, remoteVersion = '' }) {
+  const remoteIsNewerThanLocal = localExists
+    && localVersion !== ''
+    && isNewer(remoteVersion, localVersion)
+  if (localExists && !remoteIsNewerThanLocal) {
+    if (runningVersion && localVersion !== '' && isNewer(localVersion, runningVersion)) {
+      return 'replace-with-local'
+    }
+    if (!runningVersion) return 'start-local'
+    return 'keep-running'
+  }
+  if (runningVersion && !isNewer(remoteVersion, runningVersion)) return 'keep-running'
+  return 'download-remote'
+}
+
 /** Stops the copy at STRIP_EXE when it is too old to offer /quit or its pid. */
 async function stopByImagePath() {
   const escaped = STRIP_EXE.replace(/'/g, "''")
@@ -524,16 +544,22 @@ async function ensureStrip() {
     }
 
     const remote = String(manifest.version ?? '')
-
-    if (running && !isNewer(remote, running.version)) return
-
-    // The plugin's release manifest can lag behind a locally installed build.
-    // In particular, never replace a newer (or unidentified) local executable
-    // merely because the manifest still names an older release.
     const localVersion = installedVersion()
-    if (!running && fs.existsSync(STRIP_EXE)
-      && (localVersion === '' || !isNewer(remote, localVersion))) {
+    const localExists = fs.existsSync(STRIP_EXE)
+    const plan = stripUpdatePlan({
+      runningVersion: running?.version ?? '',
+      localVersion,
+      localExists,
+      remoteVersion: remote,
+    })
+    if (plan === 'keep-running') return
+    if (plan === 'start-local') {
       launchManagedStrip(localVersion || 'unknown')
+      return
+    }
+    if (plan === 'replace-with-local') {
+      if (!running || !(await stopStrip(running))) return
+      launchManagedStrip(localVersion)
       return
     }
 
