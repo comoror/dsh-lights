@@ -16,7 +16,7 @@
         <TextBlock x:Name="Brand" Text="DSH" FontSize="11" FontWeight="SemiBold"
                    Foreground="#FFFFFFFF" VerticalAlignment="Center" Margin="7,0,0,0"/>
       </StackPanel>
-      <StackPanel x:Name="Lights" Orientation="Horizontal" VerticalAlignment="Center"/>
+      <WrapPanel x:Name="Lights" Orientation="Horizontal" VerticalAlignment="Center"/>
       <TextBlock x:Name="Hint" Text="" FontSize="13" Foreground="#FF6B7280"
                  VerticalAlignment="Center" Margin="2,0,6,0"/>
     </StackPanel>

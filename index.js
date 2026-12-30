@@ -38,8 +38,10 @@ export const inject = ['sessionProjections', 'sessionTitle']
 const PUSH_INTERVAL = 200
 const HEARTBEAT = 3000
 const IDLE_RETENTION = 10 * 60 * 1000
-/** Finished work stays available far longer: green means "not looked at yet". */
-const DONE_RETENTION = 2 * 60 * 60 * 1000
+// Unread terminal states have no time-based retention. The strip persists them
+// until the human successfully opens the Session; deleting them here would make
+// "unread" disappear after a restart or a missing live-session service.
+const UNREAD_STATES = new Set(['done', 'error', 'waiting'])
 
 /**
  * A conversation created and never used is blank: the Harness drops it from the
@@ -156,6 +158,10 @@ function settle(entry) {
     entry.state = 'done'
     entry.since = Date.now()
   }
+}
+
+function isUnreadState(state) {
+  return UNREAD_STATES.has(state)
 }
 
 /**
@@ -296,7 +302,9 @@ function snapshot() {
     const idleFor = now - entry.lastSeen
 
     // Never-used conversation: the Harness does not list it, so neither do we.
-    if (!entry.hadTurn && entry.blank !== false && idleFor > BLANK_RETENTION) {
+    // The blank rule is for conversations nobody used. An error or a decision
+    // request is already meaningful even when this process never saw turn/start.
+    if (!isUnreadState(entry.state) && !entry.hadTurn && entry.blank !== false && idleFor > BLANK_RETENTION) {
       sessions.delete(entry.id)
       continue
     }
@@ -309,10 +317,9 @@ function snapshot() {
         continue
       }
     } else {
-      // No way to ask, so fall back to forgetting quiet Sessions. Losing a light
-      // is better than showing one for a conversation that no longer exists.
-      const ttl = entry.state === 'idle' ? IDLE_RETENTION : DONE_RETENTION
-      if (idleFor > ttl && entry.state !== 'running' && entry.state !== 'waiting') {
+      // No way to ask, so only an idle lane gets the old fallback retention.
+      // done/error/waiting are unread work and must not expire by themselves.
+      if (entry.state === 'idle' && idleFor > IDLE_RETENTION) {
         sessions.delete(entry.id)
         continue
       }
@@ -478,13 +485,23 @@ async function stopStrip(running) {
 }
 
 /**
- * Makes sure the strip is running at the version the manifest names. It both
- * installs a missing strip and replaces a running older one: a build started by
- * an earlier session would otherwise stay forever, because a managed strip
- * never updates itself and this check used to skip whenever anything answered.
- *
- * Failures are reported once and never thrown into the agent run: a missing
- * status strip must not break a conversation.
+ * Starts the installed executable and leaves it running after this Host exits.
+ */
+function launchManagedStrip(version) {
+  const child = spawn(STRIP_EXE, ['--managed'], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false,
+    cwd: STRIP_DIR,
+  })
+  child.unref()
+  note(`started strip ${version} (pid ${child.pid})`)
+}
+
+/**
+ * Makes sure the strip is running. It installs a missing strip and replaces a
+ * running older one, but never downgrades a newer local build to the release
+ * named by a stale manifest. Failures are reported and never break the agent run.
  */
 async function ensureStrip() {
   if (process.platform !== 'win32') {
@@ -493,11 +510,32 @@ async function ensureStrip() {
   }
 
   try {
-    const manifest = await fetchManifest()
-    const remote = String(manifest.version ?? '')
     const running = await runningStrip()
+    let manifest
+    try {
+      manifest = await fetchManifest()
+    } catch (error) {
+      // A local build is better than no strip when the update service is down.
+      if (!running && fs.existsSync(STRIP_EXE)) {
+        launchManagedStrip(installedVersion() || 'unknown')
+        return
+      }
+      throw error
+    }
+
+    const remote = String(manifest.version ?? '')
 
     if (running && !isNewer(remote, running.version)) return
+
+    // The plugin's release manifest can lag behind a locally installed build.
+    // In particular, never replace a newer (or unidentified) local executable
+    // merely because the manifest still names an older release.
+    const localVersion = installedVersion()
+    if (!running && fs.existsSync(STRIP_EXE)
+      && (localVersion === '' || !isNewer(remote, localVersion))) {
+      launchManagedStrip(localVersion || 'unknown')
+      return
+    }
 
     if (!fs.existsSync(STRIP_EXE) || installedVersion() !== remote) {
       const staged = running ? `${STRIP_EXE}.new` : STRIP_EXE
@@ -515,14 +553,7 @@ async function ensureStrip() {
     }
 
     fs.writeFileSync(STRIP_VERSION_FILE, remote, 'utf8')
-    const child = spawn(STRIP_EXE, ['--managed'], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: false,
-      cwd: STRIP_DIR,
-    })
-    child.unref()
-    note(`started strip ${remote} (pid ${child.pid})`)
+    launchManagedStrip(remote)
   } catch (error) {
     note(`could not start the strip: ${error?.message ?? error}`)
   }
@@ -530,6 +561,7 @@ async function ensureStrip() {
 
 export function apply(ctx) {
   ctxRef = ctx
+  note('mounted dsh-lights-bridge with persistent unread retention')
 
   // Optional injection: a Harness that does not offer the store keeps the timer
   // fallback below instead of failing to mount.

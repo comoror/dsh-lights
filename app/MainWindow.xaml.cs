@@ -25,7 +25,10 @@ namespace DshLights;
 public partial class MainWindow : Window
 {
     // ---------------------------------------------------------------- tuning
-    private const int Port = 17800;
+    private static readonly int Port =
+        int.TryParse(Environment.GetEnvironmentVariable("DSH_LIGHTS_PORT"), out var configuredPort)
+            ? configuredPort
+            : 17800;
     private const double Scale = 1.0;
     private const int DoneGreenHold = 0;      // reserved; done stays green
     private const int MaxLights = 8;
@@ -43,10 +46,15 @@ public partial class MainWindow : Window
     /// <summary>How long an already-opened row lingers grey before it leaves.</summary>
     private static readonly long AckHideMs = 10 * 60 * 1000;
 
+    private static readonly long HostStaleMs =
+        long.TryParse(Environment.GetEnvironmentVariable("DSH_LIGHTS_STALE_MS"), out var configuredStaleMs)
+            ? configuredStaleMs
+            : 30_000;
+
     /// <summary>Lanes that stay on screen however long ago they were clicked.</summary>
     private const int AlwaysVisible = 3;
 
-    /// <summary>Beyond the newest few, a lane leaves after this much quiet.</summary>
+    /// <summary>An idle lane beyond the newest few leaves after this much quiet.</summary>
     private static readonly long QuietRetentionMs = 30 * 60 * 1000;
 
     // ----------------------------------------------------------------- state
@@ -59,6 +67,8 @@ public partial class MainWindow : Window
         /// <summary>Arrival order, so a lane never moves once it is on screen.</summary>
         public long FirstSeen;
     }
+
+    private sealed record PendingOpen(string SessionId, string RequestId);
 
     private readonly Dictionary<string, SessionInfo> _sessions = new();
     /// <summary>One acknowledgement: what was seen, and when it was seen.</summary>
@@ -83,7 +93,9 @@ public partial class MainWindow : Window
     private string? _latestTag;
     private string? _releaseUrl;
     private string _updateSummary = "unchecked";
-    private string? _pending;
+    private PendingOpen? _pending;
+    private readonly Queue<PendingOpen> _pendingQueue = new();
+    private PendingOpen? _deliveredPending;
     private string _lastAck = "";
     private DateTime _lastPush = DateTime.MinValue;
     private string _signature = "";
@@ -97,6 +109,13 @@ public partial class MainWindow : Window
     private string _focusTrace = "";
     private IntPtr _selfHandle;
     private DispatcherTimer? _foregroundCheckTimer;
+    private NotificationStateStore _notificationStore = null!;
+    private readonly HashSet<string> _unreadIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SessionInfo> _unreadLanes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _openingKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _openingUnreadKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _openingRequestIds = new(StringComparer.Ordinal);
+    private bool _hostStale;
 
     private readonly TcpListener? _listener;
     private readonly DispatcherTimer _timer;
@@ -113,6 +132,8 @@ public partial class MainWindow : Window
         Hint.FontSize = FontMain;
 
         LoadWhale();
+        _notificationStore = new NotificationStateStore(StateDir);
+        RestoreNotifications();
 
         try
         {
@@ -818,8 +839,11 @@ public partial class MainWindow : Window
     }
 
     // ------------------------------------------------------------- lifecycle
-    private static string StateDir => System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "dsh-lights");
+    private static string StateDir =>
+        Environment.GetEnvironmentVariable("DSH_LIGHTS_STATE_DIR") is { Length: > 0 } configuredStateDir
+            ? configuredStateDir
+            : System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "dsh-lights");
 
     private static string StateFile => System.IO.Path.Combine(StateDir, "window.txt");
 
@@ -849,6 +873,86 @@ public partial class MainWindow : Window
         catch
         {
             // A read-only profile just forgets the preference.
+        }
+    }
+
+    private void RestoreNotifications()
+    {
+        try
+        {
+            var snapshot = _notificationStore.Load();
+            if (!_notificationStore.CanSave)
+            {
+                LogFocus($"notifications load failed; persistence disabled: {_notificationStore.LoadError}");
+                return;
+            }
+            foreach (var lane in snapshot.Unread)
+            {
+                if (lane.Id.Length == 0 || !IsUnreadState(lane.State)) continue;
+                var session = new SessionInfo
+                {
+                    Id = lane.Id,
+                    Title = lane.Title,
+                    State = lane.State,
+                    Since = lane.Since,
+                    FirstSeen = lane.FirstSeen > 0 ? lane.FirstSeen : ++_nextSeen,
+                };
+                _sessions[session.Id] = session;
+                _unreadIds.Add(session.Id);
+                _unreadLanes[session.Id] = session;
+                _nextSeen = Math.Max(_nextSeen, session.FirstSeen);
+            }
+
+            foreach (var ack in snapshot.Acked)
+            {
+                if (ack.Id.Length == 0 || ack.Key.Length == 0) continue;
+                // A durable unread lane wins over an interrupted click. The click's
+                // optimistic acknowledgement is not persisted until /ack says "ok".
+                if (_unreadIds.Contains(ack.Id)) continue;
+                _acked[ack.Id] = new Ack(ack.Key, ack.AtMs);
+            }
+
+            LogFocus($"notifications restored unread={_unreadIds.Count} acked={_acked.Count}");
+        }
+        catch
+        {
+            // Notification persistence is best-effort; a bad file cannot break the strip.
+        }
+    }
+
+    private void SaveNotifications()
+    {
+        try
+        {
+            var unread = new List<NotificationStateStore.Lane>();
+            foreach (var id in _unreadIds.OrderBy(id => id, StringComparer.Ordinal))
+            {
+                if (!_unreadLanes.TryGetValue(id, out var lane))
+                {
+                    if (!_sessions.TryGetValue(id, out var current) || !IsUnreadState(current.State)) continue;
+                    lane = current;
+                }
+                unread.Add(new NotificationStateStore.Lane(
+                    lane.Id,
+                    lane.Title,
+                    lane.State,
+                    lane.Since,
+                    lane.FirstSeen));
+            }
+
+            var acked = new List<NotificationStateStore.Acknowledgement>();
+            foreach (var pair in _acked)
+            {
+                acked.Add(new NotificationStateStore.Acknowledgement(
+                    pair.Key,
+                    pair.Value.Key,
+                    pair.Value.AtMs));
+            }
+            _notificationStore.Save(unread, acked);
+        }
+        catch
+        {
+            // Best effort: the in-memory lane still stays for this run.
         }
     }
 
@@ -1149,6 +1253,36 @@ public partial class MainWindow : Window
 
     private static string Key(SessionInfo session) => $"{session.State}:{session.Since}";
 
+    private static bool IsUnreadState(string state) =>
+        state is "done" or "error" or "waiting";
+
+    /// <summary>
+    /// Unread means "the human still owes this Session a look". It is deliberately
+    /// independent of quiet time and of whether the latest snapshot still mentions it.
+    /// </summary>
+    private bool IsUnread(SessionInfo session) =>
+        _openingKeys.ContainsKey(session.Id)
+        || _unreadIds.Contains(session.Id);
+
+    /// <summary>
+    /// The durable terminal notification for this Session. It is separate from the
+    /// live state: a new running turn may replace the glyph, but never the unread
+    /// record the human has yet to acknowledge by successfully opening the Session.
+    /// </summary>
+    private SessionInfo? UnreadLane(string id, SessionInfo? fallback = null)
+    {
+        if (_unreadLanes.TryGetValue(id, out var lane)) return lane;
+        return _unreadIds.Contains(id) && fallback is not null && IsUnreadState(fallback.State)
+            ? fallback
+            : null;
+    }
+
+    private void ClearUnread(string id)
+    {
+        _unreadIds.Remove(id);
+        _unreadLanes.Remove(id);
+    }
+
     private bool IsAcked(SessionInfo session) =>
         _acked.TryGetValue(session.Id, out var ack) && ack.Key == Key(session);
 
@@ -1235,6 +1369,14 @@ public partial class MainWindow : Window
         var visible = new List<SessionInfo>(ordered.Count);
         foreach (var session in ordered)
         {
+            // An unread lane never retires by itself. This rule comes before every
+            // retention rule below, including the "three newest" policy.
+            if (IsUnread(session) || session.State is "running" or "waiting")
+            {
+                visible.Add(session);
+                continue;
+            }
+
             if (recent.Contains(session.Id))
             {
                 // The three newest are always on screen, however quiet or clicked.
@@ -1244,7 +1386,8 @@ public partial class MainWindow : Window
 
             // Beyond those, a lane leaves once it has been quiet for the cutoff.
             // Time is measured from its last change, the only clock the strip has.
-            var quiet = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - session.Since > QuietRetentionMs;
+            var quiet = session.State == "idle"
+                && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - session.Since > QuietRetentionMs;
 
             // An acknowledged lane retires earlier than that, and neither rule may
             // empty the strip: the three above already guarantee a floor.
@@ -1259,13 +1402,16 @@ public partial class MainWindow : Window
     private void Rebuild()
     {
         Lights.Children.Clear();
+        UpdateLightsWidth();
 
         var ordered = OrderedSessions();
 
         var shown = 0;
         foreach (var session in ordered)
         {
-            if (shown >= MaxLights) break;
+            // The visual cap applies to ordinary lanes only. Unread work must remain
+            // reachable even when there are more unread Sessions than fit on the strip.
+            if (shown >= MaxLights && !IsUnread(session)) continue;
             shown++;
 
             var acked = IsAcked(session);
@@ -1313,13 +1459,7 @@ public partial class MainWindow : Window
             {
                 args.Handled = true;
                 if (panel.Tag is not SessionInfo target) return;
-                _clicks++;
-                LogFocus($"click #{_clicks} id={target.Id} state={target.State}");
-                _pending = target.Id;
-                _acked[target.Id] = new Ack(Key(target), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                _signature = "";
-                FocusDsh();
-                LogFocus($"trace {_focusTrace}");
+                BeginOpenSession(target);
             };
 
             Lights.Children.Add(panel);
@@ -1360,6 +1500,47 @@ public partial class MainWindow : Window
             System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
+    /// <summary>Shared by the real pointer handler and the gated integration-test hook.</summary>
+    private void BeginOpenSession(SessionInfo target)
+    {
+        _clicks++;
+        LogFocus($"click #{_clicks} id={target.Id} state={target.State}");
+        var wasUnread = _unreadIds.Contains(target.Id)
+            || (_openingUnreadKeys.TryGetValue(target.Id, out var existingUnreadKey)
+                && existingUnreadKey.Length > 0);
+        var alreadyOpening = _openingKeys.ContainsKey(target.Id);
+        var unreadLane = UnreadLane(target.Id, target);
+        if (wasUnread && unreadLane is null && IsUnreadState(target.State))
+        {
+            unreadLane = target;
+            _unreadLanes[target.Id] = target;
+        }
+        string requestId;
+        if (alreadyOpening && _openingRequestIds.TryGetValue(target.Id, out var existingRequestId))
+        {
+            // Repeated clicks while an open is already queued or in flight share it.
+            requestId = existingRequestId;
+        }
+        else
+        {
+            requestId = Guid.NewGuid().ToString("N");
+            var pending = new PendingOpen(target.Id, requestId);
+            if (_pending is null) _pending = pending;
+            else _pendingQueue.Enqueue(pending);
+        }
+        _openingKeys[target.Id] = Key(target);
+        if (!alreadyOpening)
+        {
+            _openingUnreadKeys[target.Id] = wasUnread
+                ? unreadLane is not null ? Key(unreadLane) : Key(target)
+                : "";
+        }
+        _openingRequestIds[target.Id] = requestId;
+        _signature = "";
+        FocusDsh();
+        LogFocus($"trace {_focusTrace}");
+    }
+
     /// <summary>
     /// Resting state is deliberately a little see-through so the strip does not
     /// compete with whatever is underneath; pointing at it makes it solid. A
@@ -1380,22 +1561,39 @@ public partial class MainWindow : Window
         // A quiet Host is not the same as quiet Sessions: once pushes stop the
         // last snapshot goes stale, and stale green lights read as "still
         // running". Drop them so the strip tells the truth.
-        if (_sessions.Count > 0
+        if (!_hostStale
+            && _sessions.Count > 0
             && _lastPush != DateTime.MinValue
-            && (DateTime.UtcNow - _lastPush).TotalSeconds > 30)
+            && (DateTime.UtcNow - _lastPush).TotalMilliseconds > HostStaleMs)
         {
-            _sessions.Clear();
-            _acked.Clear();
+            _hostStale = true;
+            // A dead Host makes running/idle information stale, but it does not
+            // erase something the human has not read. Keep those lanes and their
+            // acknowledgements until a successful click says otherwise.
+            foreach (var id in _unreadIds.ToList())
+            {
+                var fallback = _sessions.TryGetValue(id, out var current) ? current : null;
+                var lane = UnreadLane(id, fallback);
+                if (lane is not null) _sessions[id] = lane;
+            }
+            foreach (var id in _sessions.Keys.Where(id => !_unreadIds.Contains(id)).ToList())
+            {
+                _sessions.Remove(id);
+            }
+            // Acknowledgements are durable read receipts too. Dropping them with a
+            // stale Host would make an already-read completion look unread again when
+            // the Host returns. New terminal keys still become unread independently.
             _signature = "";
+            SaveNotifications();
         }
 
         // The acknowledgement state belongs in the signature: retiring a lane ten
         // minutes after a click changes nothing about the Session, so without this
         // the deadline would pass and the lane would stay until something else
         // happened to trigger a rebuild.
-        var signature = string.Join("|", _sessions.Values
-            .OrderBy(session => session.Id, StringComparer.Ordinal)
-            .Select(session => $"{session.Id}:{session.State}:{session.Title}:{session.Since}:{AckToken(session)}"));
+            var signature = string.Join("|", _sessions.Values
+                .OrderBy(session => session.Id, StringComparer.Ordinal)
+                .Select(session => $"{session.Id}:{session.State}:{session.Title}:{session.Since}:{AckToken(session)}:{(IsUnread(session) ? "u" : "r")}:{(_openingKeys.ContainsKey(session.Id) ? "o" : "-")}"));
         ApplyOpacity();
         if (signature == _signature) return;
         _signature = signature;
@@ -1412,6 +1610,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        UpdateLightsWidth();
         UpdateLayout();
         var area = SystemParameters.WorkArea;
         var width = ActualWidth;
@@ -1428,12 +1627,23 @@ public partial class MainWindow : Window
     private void ClampToScreen()
     {
         var area = SystemParameters.WorkArea;
+        UpdateLightsWidth();
         var width = ActualWidth > 0 ? ActualWidth : Width;
         if (double.IsNaN(Left) || double.IsNaN(Top)) return;
         var left = Math.Min(Math.Max(Left, area.Left), Math.Max(area.Left, area.Right - width));
         var top = Math.Min(Math.Max(Top, area.Top), Math.Max(area.Top, area.Bottom - ActualHeight));
         if (Math.Abs(left - Left) > 0.5) Left = left;
         if (Math.Abs(top - Top) > 0.5) Top = top;
+    }
+
+    /// <summary>Keep every lane clickable by wrapping unread work within the work area.</summary>
+    private void UpdateLightsWidth()
+    {
+        var brand = BrandBox.ActualWidth + BrandBox.Margin.Left + BrandBox.Margin.Right;
+        if (brand < 60) brand = 100;
+        var hint = Hint.ActualWidth + Hint.Margin.Left + Hint.Margin.Right;
+        var reserved = PadH * 2 + brand + hint + 20;
+        Lights.MaxWidth = Math.Max(120, SystemParameters.WorkArea.Width - reserved);
     }
 
     // ----------------------------------------------------------- window chrome
@@ -1851,6 +2061,11 @@ public partial class MainWindow : Window
         return (method, path, body);
     }
 
+    private static string JsonString(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() ?? ""
+            : "";
+
     private string Handle(string method, string path, string body)
     {
         if (method == "POST" && path == "/snapshot")
@@ -1868,26 +2083,77 @@ public partial class MainWindow : Window
                         seen.Add(id);
                         // Keep the original arrival order: re-sorting by state
                         // made lanes jump around every time one changed state.
-                        var firstSeen = _sessions.TryGetValue(id, out var known)
-                            ? known.FirstSeen
-                            : ++_nextSeen;
+                        var title = item.TryGetProperty("title", out var titleElement) ? titleElement.GetString() ?? "" : "";
+                        var state = item.TryGetProperty("state", out var stateElement) ? stateElement.GetString() ?? "idle" : "idle";
+                        var since = item.TryGetProperty("since", out var sinceElement) && sinceElement.TryGetInt64(out var sinceValue) ? sinceValue : 0;
+
+                        var exists = _sessions.TryGetValue(id, out var known);
+                        var firstSeen = exists && known is not null ? known.FirstSeen : ++_nextSeen;
+
+                        // An adopted Session comes back as idle after a DSH restart.
+                        // If the human has not read its previous result yet, idle is
+                        // not evidence that the result disappeared: keep the unread
+                        // state and its original completion time.
+                        if (exists && known is not null && IsUnread(known) && state == "idle")
+                        {
+                            var durable = UnreadLane(id, known);
+                            if (durable is not null)
+                            {
+                                title = string.IsNullOrWhiteSpace(title) ? durable.Title : title;
+                                state = durable.State;
+                                since = durable.Since;
+                            }
+                        }
+
                         _sessions[id] = new SessionInfo
                         {
                             Id = id,
-                            Title = item.TryGetProperty("title", out var titleElement) ? titleElement.GetString() ?? "" : "",
-                            State = item.TryGetProperty("state", out var stateElement) ? stateElement.GetString() ?? "idle" : "idle",
-                            Since = item.TryGetProperty("since", out var sinceElement) && sinceElement.TryGetInt64(out var since) ? since : 0,
+                            Title = title,
+                            State = state,
+                            Since = since,
                             FirstSeen = firstSeen,
                         };
+
+                        // Running activity changes the live glyph, not the durable unread
+                        // notification. A terminal state updates that notification but
+                        // still cannot clear it; only a successful /ack for this Session
+                        // may do that.
+                        if (state == "running")
+                        {
+                            if (_unreadIds.Contains(id)
+                                && !_unreadLanes.ContainsKey(id)
+                                && known is not null
+                                && IsUnreadState(known.State))
+                            {
+                                _unreadLanes[id] = known;
+                            }
+                        }
+                        else if (IsUnreadState(state))
+                        {
+                            var terminal = _sessions[id];
+                            if (_unreadIds.Contains(id) || !IsAcked(terminal))
+                            {
+                                _unreadIds.Add(id);
+                                _unreadLanes[id] = terminal;
+                            }
+                        }
                     }
-                    foreach (var id in _sessions.Keys.Where(k => !seen.Contains(k)).ToList())
+
+                    // The Harness is authoritative for existence, except for unread
+                    // results: deleting or archiving a conversation must not silently
+                    // discard a notification the human has never seen.
+                    foreach (var id in _unreadIds.Where(id => !seen.Contains(id)).ToList())
+                    {
+                        var fallback = _sessions.TryGetValue(id, out var current) ? current : null;
+                        var lane = UnreadLane(id, fallback);
+                        if (lane is not null) _sessions[id] = lane;
+                    }
+                    foreach (var id in _sessions.Keys.Where(k => !seen.Contains(k) && !_unreadIds.Contains(k)).ToList())
                     {
                         _sessions.Remove(id);
                     }
-                    foreach (var id in _acked.Keys.Where(k => !_sessions.ContainsKey(k)).ToList())
-                    {
-                        _acked.Remove(id);
-                    }
+                    // Keep read receipts when a snapshot omits a Session. Otherwise an
+                    // empty or partial snapshot can turn an old read completion unread.
 
                     // Sound rides on state changes, which only the Host can see.
                     foreach (var id in seen)
@@ -1903,8 +2169,10 @@ public partial class MainWindow : Window
                     {
                         _lastStates.Remove(id);
                     }
+                    SaveNotifications();
                 }
                 _lastPush = DateTime.UtcNow;
+                _hostStale = false;
             }
             catch
             {
@@ -1929,28 +2197,104 @@ public partial class MainWindow : Window
             try
             {
                 using var document = JsonDocument.Parse(body);
-                var id = document.RootElement.TryGetProperty("sessionId", out var idElement) ? idElement.GetString() ?? "" : "";
-                var result = document.RootElement.TryGetProperty("result", out var resultElement) ? resultElement.GetString() ?? "" : "";
-                _lastAck = $"{id} {result}";
-                if (result.StartsWith("failed", StringComparison.Ordinal) && id.Length > 0)
+                var id = JsonString(document.RootElement, "sessionId");
+                var result = JsonString(document.RootElement, "result");
+                var requestId = JsonString(document.RootElement, "requestId");
+                var hasCurrentRequest = _openingRequestIds.TryGetValue(id, out var expectedRequestId);
+                var legacyRequestMatches = requestId.Length == 0
+                    && _deliveredPending is { } delivered
+                    && delivered.SessionId == id
+                    && hasCurrentRequest
+                    && delivered.RequestId == expectedRequestId;
+                if (id.Length == 0
+                    || !hasCurrentRequest
+                    || (requestId.Length > 0 && expectedRequestId != requestId)
+                    || (requestId.Length == 0 && !legacyRequestMatches))
                 {
-                    _acked.Remove(id);
+                    return "{\"ok\":true,\"ignored\":true}";
+                }
+
+                _lastAck = $"{id} {result}";
+                var openingKey = _openingKeys.TryGetValue(id, out var key) ? key : "";
+                var openingUnreadKey = _openingUnreadKeys.TryGetValue(id, out var unreadKey)
+                    ? unreadKey
+                    : "";
+                var current = _sessions.TryGetValue(id, out var session) ? session : null;
+                var currentUnreadKey = UnreadLane(id, current) is { } unreadLane
+                    ? Key(unreadLane)
+                    : "";
+
+                _openingKeys.Remove(id);
+                _openingUnreadKeys.Remove(id);
+                _openingRequestIds.Remove(id);
+                if (_pending is { } pending
+                    && pending.SessionId == id
+                    && pending.RequestId == requestId)
+                {
+                    _pending = null;
+                }
+                if (_deliveredPending is { } deliveredPending
+                    && deliveredPending.SessionId == id
+                    && deliveredPending.RequestId == expectedRequestId)
+                {
+                    _deliveredPending = null;
+                }
+
+                if (result == "ok" && id.Length > 0)
+                {
+                    // The Session opened successfully: only now has the human read it.
+                    var sameNotification = openingUnreadKey.Length > 0
+                        ? currentUnreadKey == openingUnreadKey
+                        : openingKey.Length == 0
+                            || (current is not null && Key(current) == openingKey);
+                    if (sameNotification)
+                    {
+                        ClearUnread(id);
+                    }
+
+                    // Acknowledge exactly the notification that was opened. If a newer
+                    // terminal notification arrived during the open, its key differs and
+                    // the next heartbeat must not treat it as read.
+                    var acknowledgedKey = openingUnreadKey.Length > 0
+                        ? openingUnreadKey
+                        : openingKey;
+                    if (acknowledgedKey.Length > 0)
+                    {
+                        _acked[id] = new Ack(
+                            acknowledgedKey,
+                            DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    }
                     _signature = "";
+                    SaveNotifications();
+                }
+                else
+                {
+                    // Any other result, including a missing or non-string result, is a
+                    // failed open. Leave both the unread record and prior acknowledgements
+                    // exactly as they were.
+                    _signature = "";
+                    SaveNotifications();
                 }
             }
             catch
             {
                 // ignore malformed ack
             }
-            _pending = null;
             return "{\"ok\":true}";
         }
 
         if (method == "GET" && path == "/pending")
         {
-            var id = _pending;
-            _pending = null;
-            return id is null ? "{\"sessionId\":null}" : $"{{\"sessionId\":\"{id}\"}}";
+            var pending = _pending;
+            _pending = _pendingQueue.Count > 0 ? _pendingQueue.Dequeue() : null;
+            _deliveredPending = pending;
+            return pending is null
+                ? "{\"sessionId\":null}"
+                : JsonSerializer.Serialize(new
+                {
+                    sessionId = pending.SessionId,
+                    requestId = pending.RequestId,
+                });
         }
 
         if (method == "GET" && path == "/diag")
@@ -1978,6 +2322,29 @@ public partial class MainWindow : Window
             // "did the click land on a light".
             FocusDsh();
             return "{\"ok\":true}";
+        }
+
+        if (method == "POST" && path == "/test-click"
+            && Environment.GetEnvironmentVariable("DSH_LIGHTS_TEST") == "1")
+        {
+            var targetId = "";
+            try
+            {
+                using var document = JsonDocument.Parse(body);
+                targetId = document.RootElement.TryGetProperty("id", out var idElement)
+                    ? idElement.GetString() ?? ""
+                    : "";
+            }
+            catch { /* handled by the empty id below */ }
+
+            if (targetId.Length == 0 || !_sessions.TryGetValue(targetId, out var target))
+                return "{\"ok\":false}";
+            BeginOpenSession(target);
+            return JsonSerializer.Serialize(new
+            {
+                ok = true,
+                requestId = _openingRequestIds[target.Id],
+            });
         }
 
         if (method == "GET" && path == "/selftest")
@@ -2046,6 +2413,7 @@ public partial class MainWindow : Window
                 state = session.State,
                 since = session.Since,
                 muted = IsAcked(session),
+                unread = IsUnread(session),
             }).ToList();
 
             // Everything the bridge has told us, with the reason it is not on
@@ -2057,14 +2425,35 @@ public partial class MainWindow : Window
                 state = session.State,
                 title = session.Title,
                 hidden = !visibleIds.Contains(session.Id),
+                unread = IsUnread(session),
             }).ToList();
 
             var payload = new
             {
-                pending = _pending,
+                pending = _pending?.SessionId,
+                pendingRequestId = _pending?.RequestId,
                 known,
                 lastAck = _lastAck,
                 clicks = _clicks,
+                unread = _unreadIds.Count,
+                opening = _openingKeys.Keys.ToList(),
+                acked = _acked.Select(pair => new { id = pair.Key, key = pair.Value.Key }).ToList(),
+                notificationStore = new
+                {
+                    writable = _notificationStore.CanSave,
+                    loadError = _notificationStore.LoadError,
+                },
+                layout = new
+                {
+                    lights = Lights.Children.Count,
+                    maxWidth = Lights.MaxWidth,
+                    lightsWidth = Lights.ActualWidth,
+                    lightsHeight = Lights.ActualHeight,
+                    windowWidth = ActualWidth,
+                    windowHeight = ActualHeight,
+                    workWidth = SystemParameters.WorkArea.Width,
+                    workHeight = SystemParameters.WorkArea.Height,
+                },
                 focusTrace = _focusTrace,
                 version = CurrentVersion,
                 // The plugin needs the pid to reap a build that will not quit.

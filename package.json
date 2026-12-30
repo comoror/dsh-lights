@@ -1,6 +1,6 @@
 {
   "name": "dsh-lights-bridge",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "type": "module",
   "description": "Session status bridge for DSH Lights: folds Session events into one state per Session and pushes them to an always-on-top status strip on Windows.",
   "keywords": [
@@ -28,7 +28,7 @@
     "cordis.patch.yml"
   ],
   "scripts": {
-    "test": "node test/blank-session.test.mjs && node test/session-reconcile.test.mjs"
+    "test": "node test/blank-session.test.mjs && node test/session-reconcile.test.mjs && node test/unread-retention.test.mjs && node test/client-ack.test.mjs"
   },
   "dsh": {
     "bundle": {

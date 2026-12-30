@@ -19,7 +19,7 @@ Two pieces, deliberately separate:
 | Piece | What it does |
 |---|---|
 | the repository root | A DSH bundle (`package.json`, `index.js`, `client.js`, `cordis.patch.yml`). Watches Session and Agent events, folds them into one state per Session, and pushes whole snapshots to `127.0.0.1:17800`. Its client half answers "the human clicked light X" by opening that Session. |
-| `app/` | A WPF strip on Windows. Renders the snapshots, handles clicks, remembers where you put it. Keeps no history — a restarted strip resynchronises on the next push. |
+| `app/` | A WPF strip on Windows. Renders the snapshots, handles clicks, remembers where you put it. Unread notifications and read acknowledgements are saved locally; other live state follows the snapshots. |
 
 ## Lights
 
@@ -31,9 +31,9 @@ Two pieces, deliberately separate:
 | 🔴 red | `error` | the last turn failed |
 | ⚫ grey | `idle` | known, quiet |
 
-Clicking a light raises the DSH window, opens that Session, and greys the row out as "seen". A seen row leaves after 10 minutes; an unseen finished row stays for 2 hours.
+Clicking a light raises the DSH window and opens that Session. Once the DSH client confirms the open succeeded, the row turns grey to show it has been seen. If opening fails, it remains unread. Unread `done` / `waiting` / `error` rows never disappear because of time, quiet, disconnection, or later running turns, and are persisted in `notifications.json` across strip restarts. A new running turn may change the glyph, but it does not delete the original unread record; becoming `idle`, missing from a snapshot, or disconnecting restores that notification. Seen rows leave after 10 minutes, and read receipts survive disconnection; ordinary `idle` rows still follow the quiet rule.
 
-A conversation that was created and never used gets no light for long: the plugin reads `sessionListMetadata.blank` from the Session projection and drops such a Session 30 seconds after its last event, because DSH itself omits blank Sessions from its list.
+A conversation that was created and never used gets no light for long: the plugin reads `sessionListMetadata.blank` from the Session projection and drops such a Session 30 seconds after its last event, because DSH itself omits blank Sessions from its list. Unread `done` / `waiting` / `error` notifications are exempt from this rule.
 
 ## Requirements
 
@@ -102,7 +102,7 @@ Windows cues are referenced at runtime, not bundled: no Microsoft audio ships in
 
 Cues are debounced to one per 2 seconds, so several lanes finishing together do not become a machine gun.
 
-State lives in `%LOCALAPPDATA%\dsh-lights\` (`window.txt`, `sound.txt`, `done-sound.txt`). Deleting it is the same as resetting the position.
+State lives in `%LOCALAPPDATA%\dsh-lights\` (`window.txt`, `sound.txt`, `done-sound.txt`, `notifications.json`). Deleting `window.txt` only resets the position; deleting `notifications.json` clears local unread and acknowledgement state.
 
 ## Build
 
@@ -124,10 +124,10 @@ That trust is configured once on npmjs.com (**package → Settings → Trusted p
 The plugin's Session rules are testable without a Harness: the test drives the real module through a fake Cordis context and reads the snapshots it would have pushed.
 
 ```powershell
-node test/blank-session.test.mjs
+npm test
 ```
 
-`blank-session.test.mjs` fails against the version that shipped a ghost light for a conversation nobody had prompted, which is the point of keeping it.
+The tests cover blank Sessions, Harness reconciliation, unread notifications surviving long quiet periods, and the client echoing open-request ids. `blank-session.test.mjs` fails against the version that shipped a ghost light for a conversation nobody had prompted, which is the point of keeping it.
 
 ## Protocol
 
@@ -137,8 +137,8 @@ The strip is a dumb renderer over a tiny local HTTP surface:
 |---|---|---|
 | `POST /snapshot` | plugin host half | full state snapshot |
 | `POST /host-ready` | plugin host half | handshake |
-| `GET /pending` | plugin client half | take the clicked Session id |
-| `POST /ack` | plugin client half | report whether the switch worked |
+| `GET /pending` | plugin client half | take the clicked Session id and request id |
+| `POST /ack` | plugin client half | report success with the Session and request ids |
 | `GET /state` | you | current lights, pending id, focus trace |
 | `GET /diag` | you | what the strip sees of the DSH processes |
 | `GET /selftest` | you | write access, probed per directory |
@@ -160,6 +160,7 @@ Release procedure: [docs/releasing.md](docs/releasing.md).
 - A turn already running when the plugin mounts does not appear until its next event: the plugin learns state from the live feed and deliberately does not replay the Session log.
 - Raising DSH depends on the window being restorable; a window minimised to tray by another tool may still need one manual click.
 - Subagent Sessions are folded into their parent and never get their own light.
+- If a Session is deleted or archived in DSH before its notification has been confirmed as read, the strip keeps that unread notification rather than treating a missing snapshot as read.
 
 ## License
 

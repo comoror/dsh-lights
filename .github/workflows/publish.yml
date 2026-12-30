@@ -53,7 +53,7 @@ jobs:
 
       - name: Test
         if: steps.check.outputs.published == 'false'
-        run: node test/blank-session.test.mjs
+        run: npm test
 
       - name: Publish
         if: steps.check.outputs.published == 'false'

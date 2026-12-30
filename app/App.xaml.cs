@@ -16,7 +16,11 @@ public partial class App : Application
         var afterUpdate = Environment.GetCommandLineArgs()
             .Any(argument => argument.Equals("--after-update", StringComparison.OrdinalIgnoreCase));
 
-        _instanceLock = new Mutex(false, @"Local\DshLights.SingleInstance");
+        var configuredPort = Environment.GetEnvironmentVariable("DSH_LIGHTS_PORT");
+        var instanceName = string.IsNullOrEmpty(configuredPort)
+            ? @"Local\DshLights.SingleInstance"
+            : $@"Local\DshLights.SingleInstance.{configuredPort}";
+        _instanceLock = new Mutex(false, instanceName);
         _ownsLock = afterUpdate
             ? _instanceLock.WaitOne(TimeSpan.FromSeconds(12))
             : _instanceLock.WaitOne(0);

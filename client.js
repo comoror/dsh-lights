@@ -23,12 +23,12 @@ window.__ModuleLoader__.load({
           timer = setTimeout(tick, next)
         }
 
-        const acknowledge = (sessionId, result) => {
+        const acknowledge = (sessionId, requestId, result) => {
           try {
             void fetch(ENDPOINT + '/ack', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ sessionId, result }),
+              body: JSON.stringify({ sessionId, requestId, result }),
             }).catch(() => {})
           } catch { /* the follower never breaks the page */ }
         }
@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({
             const payload = await response.json()
             delay = 250
             const sessionId = payload?.sessionId
+            const requestId = payload?.requestId
             if (typeof sessionId === 'string' && sessionId !== '') {
               let result = 'ok'
               try {
@@ -47,7 +48,7 @@ window.__ModuleLoader__.load({
               } catch (error) {
                 result = 'failed: ' + String(error)
               }
-              acknowledge(sessionId, result)
+              acknowledge(sessionId, requestId, result)
             }
           } catch {
             // The strip is not running (or was restarted): back off quietly.

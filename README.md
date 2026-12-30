@@ -19,7 +19,7 @@
 | 组件 | 职责 |
 |---|---|
 | 仓库根目录 | 一个 DSH bundle（`package.json`、`index.js`、`client.js`、`cordis.patch.yml`）。监听会话与 Agent 事件，折叠成「每个会话一个状态」，把整份快照推给 `127.0.0.1:17800`。它的客户端半边负责响应「人点了第 X 个灯」，打开对应的会话。 |
-| `app/` | Windows 上的 WPF 灯条。渲染快照、处理点击、记住你把它拖到哪。它不保存历史——重启后靠下一次推送重新同步。 |
+| `app/` | Windows 上的 WPF 灯条。渲染快照、处理点击、记住你把它拖到哪。未读通知和已读记录会保存到本地，其余运行状态随快照更新。 |
 
 ## 灯的含义
 
@@ -31,9 +31,9 @@
 | 🔴 红色 | `error` | 上一个回合失败 |
 | ⚫ 灰色 | `idle` | 已知，但安静 |
 
-点一盏灯会把 DSH 窗口提到前台、打开那个会话，并把这一行变灰表示「已看过」。已看过的行 10 分钟后消失；未看过的结束行保留 2 小时。
+点一盏灯会把 DSH 窗口提到前台、打开那个会话；DSH 客户端确认打开成功后，这一行变灰表示「已看过」。打开失败时仍保留未读。未读的 `done` / `waiting` / `error` 行不会因时间、安静、断线或后续运行自动消失，并保存在 `notifications.json` 中，灯条重启后仍在。会话正在新一轮运行时可以显示运行状态，但原未读记录不会被删除；重新变成 `idle`、快照缺失或断线时会恢复原通知。已看过的行 10 分钟后消失，已读确认会跨断线保留；普通 `idle` 行按安静规则隐藏。
 
-新建但从未使用过的会话不会长期留灯：插件从会话投影里读 `sessionListMetadata.blank`，对这类会话在最后一次事件后 30 秒丢弃，因为 DSH 自己也不会把它列出来。
+新建但从未使用过的会话不会长期留灯：插件从会话投影里读 `sessionListMetadata.blank`，对这类会话在最后一次事件后 30 秒丢弃，因为 DSH 自己也不会把它列出来。已经成为 `done` / `waiting` / `error` 的未读通知不适用这条规则。
 
 ## 环境要求
 
@@ -104,7 +104,7 @@ Windows 的系统音是**运行时引用**，不打包进仓库，本仓库不�
 
 提示音有 2 秒去抖，多个会话同时结束不会变成机关枪。
 
-状态文件在 `%LOCALAPPDATA%\dsh-lights\`（`window.txt`、`sound.txt`、`done-sound.txt`）。删掉它等同于重置位置。
+状态文件在 `%LOCALAPPDATA%\dsh-lights\`（`window.txt`、`sound.txt`、`done-sound.txt`、`notifications.json`）。删除 `window.txt` 只重置位置；删除 `notifications.json` 会清除本地未读和已读记录。
 
 ## 编译
 
@@ -126,10 +126,10 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 插件的会话规则不需要 Harness 就能测：测试用假的 Cordis 上下文驱动真实模块，然后读取它本应推送的快照。
 
 ```powershell
-node test/blank-session.test.mjs
+npm test
 ```
 
-`blank-session.test.mjs` 在「会留下幽灵灯」的那个版本上会失败——这正是保留它的理由。
+测试覆盖空白会话、Harness 会话同步、未读通知跨长时间安静仍保留，以及客户端回传打开请求编号的行为。`blank-session.test.mjs` 在「会留下幽灵灯」的那个版本上会失败——这正是保留它的理由。
 
 ## 接口
 
@@ -139,8 +139,8 @@ node test/blank-session.test.mjs
 |---|---|---|
 | `POST /snapshot` | 插件宿主半边 | 全量状态快照 |
 | `POST /host-ready` | 插件宿主半边 | 握手 |
-| `GET /pending` | 插件客户端半边 | 取走被点击的会话 id |
-| `POST /ack` | 插件客户端半边 | 回报切换是否成功 |
+| `GET /pending` | 插件客户端半边 | 取走被点击的会话 id 和本次请求编号 |
+| `POST /ack` | 插件客户端半边 | 携带会话 id、请求编号，回报切换是否成功 |
 | `GET /state` | 人 | 当前灯、待处理 id、聚焦诊断 |
 | `GET /diag` | 人 | 灯条看到的 DSH 进程信息 |
 | `GET /selftest` | 人 | 逐个目录探测可写性 |
@@ -162,6 +162,7 @@ node test/blank-session.test.mjs
 - 插件挂载时已经在跑的回合，要等它的下一个事件才会出现：插件只从实时事件流学状态，刻意不重放会话日志。
 - 点击灯只会把 DSH 提到前台并打开对应会话；DSH 原本是最大化时，提窗后仍保持最大化。
 - 子代理会话会折叠到它的父会话，不会单独占一盏灯。
+- 如果会话在 DSH 中被删除或归档，但通知尚未确认读过，灯条仍会保留这条未读通知，避免把快照缺失误判为已读。
 
 ## 许可证
 
